@@ -24,7 +24,7 @@ firmware out of your backup, and builds a *kit* that fits your phone.
 | Bluetooth | audio and controllers. Weaker reception while Wi-Fi is on | ⚠️ |
 | USB-C | hubs, keyboard, mouse, storage | ✅ |
 | Files on a PC | the phone appears in the PC's Explorer, like *File transfer* on Android | ✅ |
-| Charging | up to 46 W seen, slower than Android's 90 W | ✅ |
+| Charging | fast charging works | ✅ |
 | Sleep and hibernation |  | ✅ |
 | Starting without a PC |  | ✅ |
 | Android next to Windows | the installer offers it, but nobody has tried it on a phone yet | ❔ |

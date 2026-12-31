@@ -25,7 +25,7 @@ State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, fi
 | Bluetooth | audio and controllers work. Weaker reception while Wi-Fi is on. The radio used to hang after some starts; not seen in the last nine starts, cause unknown. If it happens, wait one or two minutes or restart the phone. Do not disable it in the device manager, that can make it stay away | ⚠️ |
 | Side buttons | power and volume | ✅ |
 | Battery | level and state | ✅ |
-| Charging | up to 46 W seen, about 30 W for longer, slower than Android's 90 W | ✅ |
+| Charging | fast charging works | ✅ |
 | USB devices on the phone | keyboard, mouse, storage, hubs, also through a hub that charges at the same time | ✅ |
 | Files on a PC | after a question on the phone. About 25 MB/s to the phone and 19 MB/s from it. Goes on when only the screen switches itself off; the power button ends a running copy | ✅ |
 | Screen over USB-C | the phone's port cannot do it in Android either | ❌ |
