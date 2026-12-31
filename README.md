@@ -11,19 +11,32 @@ firmware out of your backup, and builds a *kit* that fits your phone.
 > runs with test signing on, which weakens its protection against malicious drivers. Everything was developed on **one phone**, and
 > **nobody has installed it on a second one yet.** Please read [docs/STATUS.md](docs/STATUS.md) first.
 
-## What works
-| | |
-| --- | --- |
-| **Graphics** | Adreno 735 with Direct3D 11 and 12, Vulkan and OpenCL, for ARM, x64 and 32-bit programs. 60 and 120 Hz |
-| **Video** | hardware decoding and encoding, 4K at 60 plays smoothly |
-| **Screen** | touch, brightness, automatic rotation, touch keyboard that comes up by itself |
-| **Wi-Fi, Bluetooth** | Wi-Fi 6E chip with 2.4 and 5 GHz (2.4 Gbit/s link), Bluetooth with audio and controllers |
-| **Sound** | both speakers |
-| **USB-C** | hubs, keyboard, mouse, storage, charging (up to 46 W seen) |
-| **Connection to a PC** | the phone's files in the PC's Explorer over USB, like *File transfer* on Android |
-| **Power** | battery display, sleep states of all cores, hibernation, temperature protection |
+## What works and what does not
+✅ works, ⚠️ works partly, ❌ does not work, ❔ not tried
 
-**Not there:** mobile network, cameras, microphones, earpiece, fingerprint reader, NFC, GPS, a screen over USB-C (the phone's port cannot do that in Android either).
+| Feature | Description | State |
+| --- | --- | :---: |
+| Graphics | Adreno 735: Direct3D 11 and 12, Vulkan, OpenCL, for ARM, x64 and 32-bit programs | ✅ |
+| Video | decoding and encoding in hardware, 4K at 60 plays smoothly | ✅ |
+| Screen and touch | 60 and 120 Hz, brightness, automatic rotation, touch keyboard that comes up by itself | ✅ |
+| Speakers | both | ✅ |
+| Wi-Fi | 2.4 and 5 GHz | ✅ |
+| Bluetooth | audio and controllers. Weaker reception while Wi-Fi is on | ⚠️ |
+| USB-C | hubs, keyboard, mouse, storage | ✅ |
+| Files on a PC | the phone appears in the PC's Explorer, like *File transfer* on Android | ✅ |
+| Charging | up to 46 W seen, slower than Android's 90 W | ✅ |
+| Sleep and hibernation |  | ✅ |
+| Starting without a PC |  | ✅ |
+| Android next to Windows | the installer offers it, but nobody has tried it on a phone yet | ❔ |
+| Games with anti-cheat | some refuse to run, because of test signing or the missing TPM | ⚠️ |
+| OpenGL | not in the driver | ❌ |
+| Microphones and earpiece |  | ❌ |
+| Mobile network | no calls, SMS or mobile data | ❌ |
+| Cameras |  | ❌ |
+| Fingerprint, NFC, GPS, vibration |  | ❌ |
+| Screen over USB-C | the phone's port cannot do it in Android either | ❌ |
+
+The full table and what was tested: [docs/STATUS.md](docs/STATUS.md).
 
 ## How it goes
 1. Unlock the bootloader and install a custom recovery (OrangeFox or TWRP for peridot).

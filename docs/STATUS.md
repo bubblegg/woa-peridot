@@ -2,6 +2,44 @@
 
 State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, firmware `OS2.0.109.0.VNPEUXM`, Windows 11 26H2 (26300).
 
+✅ works, ⚠️ works partly, ❌ does not work, ❔ not tried
+
+| Feature | Description | State |
+| --- | --- | :---: |
+| CPU | 8 cores, all speeds, sleep states of the cores. Deeper states of the whole chip are not used yet | ✅ |
+| Starting without a PC | after the start image is written, see [INSTALL.md](INSTALL.md#5-install-windows) | ✅ |
+| Internal storage |  | ✅ |
+| Display | 1220 x 2712, 60 and 120 Hz, brightness, off and on. The rate does not lower itself when nothing moves | ✅ |
+| Touchscreen | the touch keyboard comes up when a text field is tapped | ✅ |
+| GPU | Adreno 735: Direct3D 11 and 12, Vulkan and OpenCL for ARM64, x64 and 32-bit programs, up to 1100 MHz. Under lasting load heat sets the limit (835 to 950 MHz seen) | ✅ |
+| Ray tracing | not in Direct3D 12. Vulkan offers it, but gives wrong pictures: do not use it | ❌ |
+| OpenGL | not in the driver. Microsoft's compatibility pack from the Store has not been tried | ❌ |
+| Video | decoding of H.264, HEVC, VP9 and AV1, encoding of H.264 and HEVC | ✅ |
+| Old 32-bit games that load for ever | `f6sector` lets them read this storage with its 4096-byte sectors. Tried with Just Cause 2 | ✅ |
+| Games with anti-cheat | some refuse to run, because of test signing or because the phone has no TPM | ⚠️ |
+| Speakers | at Xiaomi's level. Without Xiaomi's calculated speaker protection, so be careful with extreme volume boosters | ✅ |
+| Earpiece |  | ❌ |
+| Microphones |  | ❌ |
+| Analog USB-C headphones |  | ❔ |
+| Wi-Fi | 2.4 and 5 GHz, comes up by itself, keeps the factory address. 6 GHz was not tried | ✅ |
+| Bluetooth | audio and controllers work. Weaker reception while Wi-Fi is on. The radio used to hang after some starts; not seen in the last nine starts, cause unknown. If it happens, wait one or two minutes or restart the phone. Do not disable it in the device manager, that can make it stay away | ⚠️ |
+| Side buttons | power and volume | ✅ |
+| Battery | level and state | ✅ |
+| Charging | up to 46 W seen, about 30 W for longer, slower than Android's 90 W | ✅ |
+| USB devices on the phone | keyboard, mouse, storage, hubs, also through a hub that charges at the same time | ✅ |
+| Files on a PC | after a question on the phone. About 25 MB/s to the phone and 19 MB/s from it. Goes on when only the screen switches itself off; the power button ends a running copy | ✅ |
+| Screen over USB-C | the phone's port cannot do it in Android either | ❌ |
+| Accelerometer | with automatic screen rotation | ✅ |
+| Gyroscope, compass, light and proximity sensor | not used, no automatic brightness | ❌ |
+| Temperature sensors | used to limit the speed | ✅ |
+| Modern Standby | wakes up at once. How much battery it uses compared with Android has not been measured | ✅ |
+| Hibernation |  | ✅ |
+| Fast Startup | turns into a full shutdown: harmless, the next start takes longer | ⚠️ |
+| Mobile network | no calls, SMS or mobile data | ❌ |
+| Cameras |  | ❌ |
+| Fingerprint, NFC, GPS |  | ❌ |
+| Vibration, flashlight, infrared | no drivers | ❌ |
+
 ## Has it been tested?
 | Part | Tested |
 | --- | --- |
@@ -17,28 +55,6 @@ State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, fi
 | Partition table | yes, also over a Windows that was there before; 256 GB only on files, with a made-up phone |
 | Removing Windows again | only on files and a simulated phone |
 | Any second phone, other firmware, 256 GB | **no** |
-
-## Devices
-| | State |
-| --- | --- |
-| Processor | all speeds and sleep states of the cores. Deeper states of the whole chip are not used yet |
-| Graphics (Adreno 735) | Direct3D 11/12, Vulkan, OpenCL; ARM64, x64 and 32-bit programs; up to 1100 MHz. Under lasting load heat sets the limit (835 to 950 MHz seen) |
-| OpenGL | not included. Microsoft's compatibility pack from the Store has not been tried |
-| Ray tracing | no in Direct3D 12. Vulkan offers it, but gives wrong pictures: do not use it |
-| Screen | 1220 x 2712, 60 and 120 Hz, brightness, off and on. The rate does not lower itself when nothing moves |
-| Video | decoding of H.264, HEVC, VP9 and AV1, encoding of H.264 and HEVC |
-| Touch, buttons | yes |
-| Motion sensor | automatic rotation. Gyroscope and light sensor are not used |
-| Speakers | yes, at Xiaomi's level. Without Xiaomi's calculated speaker protection, so be careful with extreme volume boosters |
-| Headset, microphones, earpiece | Bluetooth audio works. Microphones and earpiece: no |
-| Wi-Fi | 2.4 and 5 GHz, comes up by itself, keeps the factory address |
-| Bluetooth | works. Weaker reception while Wi-Fi is on. The radio used to hang after some starts; not seen in the last nine starts, cause unknown. If it happens, wait one or two minutes or restart the phone. Do not disable it in the device manager, that can make it stay away |
-| USB-C | hubs, keyboard, mouse, storage, charging also through a hub. No screen output |
-| Files on a PC | yes, after a question on the phone. About 25 MB/s to the phone and 19 MB/s from it. Goes on when only the screen switches itself off; the power button ends a running copy |
-| Charging | up to 46 W seen, about 30 W for longer, slower than Android's 90 W |
-| Hibernation | yes |
-| Shutdown | Fast Startup turns into a full shutdown: harmless, the next start takes longer |
-| Mobile network, cameras, fingerprint, NFC, GPS, vibration | no |
 
 ## Good to know
 - **Interrupts stay on their core.** Windows normally moves them around; on this phone that can crash Qualcomm's hypervisor, which is signed and cannot be corrected.
