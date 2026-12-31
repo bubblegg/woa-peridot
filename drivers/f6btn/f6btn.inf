@@ -1,0 +1,65 @@
+;
+; f6btn.inf - Poco F6 (peridot) power and volume buttons.
+; Stack: ROOT\F6WA0003 or ACPI\F6WA0003 -> f6btn (lower filter, does the work) -> mshidkmdf -> hidclass
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %Mfg%
+CatalogFile = f6btn.cat
+DriverVer   = 12/24/2026,1.1.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6btn.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTarm64.10.0...16299
+
+[Std.NTarm64.10.0...16299]
+%Desc% = F6B_Inst, ROOT\F6WA0003
+%Desc% = F6B_Inst, ACPI\F6WA0003
+
+[F6B_Inst.NT]
+Include   = MsHidKmdf.inf
+Needs     = MsHidKmdf.NT
+CopyFiles = F6B_Files
+
+[F6B_Files]
+f6btn.sys
+
+[F6B_Inst.NT.HW]
+AddReg = F6B_HW_AddReg
+
+[F6B_HW_AddReg]
+HKR,,"LowerFilters",0x00010000,"f6btn"
+
+[F6B_Inst.NT.Services]
+Include    = MsHidKmdf.inf
+Needs      = MsHidKmdf.NT.Services
+AddService = f6btn,, F6B_Svc
+
+[F6B_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6btn.sys
+
+[F6B_Inst.NT.Wdf]
+KmdfService = f6btn, F6B_Wdf
+
+[F6B_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6btn install disk"
+Desc = "Poco F6 Buttons"

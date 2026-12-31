@@ -1,0 +1,51 @@
+; f6pdsr.inf - settings of the Poco F6 for Qualcomm's service list driver (qcpdsr, ACPI\QCOM06DF, \_SB.PDSR).
+; The lists say which services run in which part of the ADSP. They are the phone's own files (modem_a, \image\*.jsn), unchanged.
+; Android's service list has no entry for the Wi-Fi processor either, so there is none here.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Extension
+ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+ExtensionId = {5b0c7a1e-6d43-4f0a-9c52-f6a0c3e1d830}
+Provider    = %F6%
+CatalogFile = f6pdsr.cat
+DriverVer   = 12/24/2026,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+Lists = 13
+
+[SourceDisksNames]
+1 = %Disk%
+
+[SourceDisksFiles]
+adspr.jsn   = 1
+adsps.jsn   = 1
+adspua.jsn  = 1
+battmgr.jsn = 1
+
+[Manufacturer]
+%F6% = Extension,NTARM64.10.0...22000
+
+[Extension.NTARM64.10.0...22000]
+%Name% = Pdsr_Ext, ACPI\QCOM06DF
+
+[Pdsr_Ext.NT]
+CopyFiles = Lists
+AddReg    = Pdsr_Paths
+
+[Lists]
+adspr.jsn
+adsps.jsn
+adspua.jsn
+battmgr.jsn
+
+[Pdsr_Paths]
+HKR,JSON\adspr,"Path",0x00000000,%13%\adspr.jsn
+HKR,JSON\adsps,"Path",0x00000000,%13%\adsps.jsn
+HKR,JSON\adspua,"Path",0x00000000,%13%\adspua.jsn
+HKR,JSON\battmgr,"Path",0x00000000,%13%\battmgr.jsn
+
+[Strings]
+F6   = "F6 WoA"
+Disk = "Poco F6 service lists"
+Name = "Poco F6 service lists"

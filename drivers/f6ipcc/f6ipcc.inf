@@ -1,0 +1,51 @@
+; f6ipcc.inf - doorbell between the processors of the Poco F6 for Qualcomm's connection driver, ACPI\F6WA0008 (\_SB.IPCC)
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6ipcc.cat
+DriverVer   = 12/25/2026,1.0.0.2
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6ipcc.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Ip_Inst, ACPI\F6WA0008
+
+[Ip_Inst.NT]
+CopyFiles = Ip_Files
+
+[Ip_Files]
+f6ipcc.sys
+
+[Ip_Inst.NT.Services]
+AddService = f6ipcc, 0x00000002, Ip_Svc
+
+[Ip_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6ipcc.sys
+
+[Ip_Inst.NT.Wdf]
+KmdfService = f6ipcc, Ip_Wdf
+
+[Ip_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6ipcc install disk"
+Desc = "Poco F6 processor doorbell"

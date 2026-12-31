@@ -1,0 +1,31 @@
+; f6urs.inf - setting of the Poco F6 for Windows' own driver of the USB controller (urssynopsys, ACPI\QCOM0497, \_SB.URS0).
+; RoleSwitchMode 3: the port driver (f6pmgl) tells Windows whether the phone is the host (stick, hub, keyboard) or the device (cable to a PC).
+; Without it only the host side works, and a PC never sees the phone. Qualcomm's own packages set the same value.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Extension
+ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+ExtensionId = {2ba2b0c8-d86c-4359-8782-88e0ff2735a1}
+Provider    = %F6%
+CatalogFile = f6urs.cat
+DriverVer   = 12/28/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%F6% = Extension,NTARM64.10.0...22000
+
+[Extension.NTARM64.10.0...22000]
+%Name% = Urs_Ext, ACPI\QCOM0497
+
+[Urs_Ext.NT]
+; nothing to copy
+
+[Urs_Ext.NT.HW]
+AddReg = Urs_Settings
+
+[Urs_Settings]
+HKR,,RoleSwitchMode,0x00010001,3
+
+[Strings]
+F6   = "F6 WoA"
+Name = "Poco F6 USB controller settings"

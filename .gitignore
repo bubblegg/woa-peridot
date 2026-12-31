@@ -1,0 +1,22 @@
+# local only: tools, official packages, owner's files, certificates, build output, kits
+work/
+kit*/
+backup*/
+__pycache__/
+*.pyc
+*.img
+*.mbn
+*.tlv
+*.elf
+*.cab
+*.nupkg
+*.cer
+*.pfx
+*.pdb
+*.sys
+*.dll
+*.cat
+*.dmp
+*.etl
+*.log
+batt_key.h

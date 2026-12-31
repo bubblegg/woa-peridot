@@ -1,0 +1,23 @@
+# Runs on the phone, in Windows, as administrator: writes a newer boot.img into boot_a (only after make_permanent.ps1 was done once) and reads it back.
+#   update_boot.ps1 -Image <boot.img> -Sha256 <checksum shown when it was built>        -Check   only looks, writes nothing
+# The rest of the partition stays as it is, and so does the slot's mark "successful".
+param([Parameter(Mandatory)][string]$Image, [Parameter(Mandatory)][string]$Sha256, [switch]$Check)
+$ErrorActionPreference = 'Stop'; $SIZE = 100663296; $img = [IO.File]::ReadAllBytes($Image)
+if ((Get-FileHash $Image).Hash -ne $Sha256) { 'STOP: this is not the image with that checksum'; exit 1 }
+if ($img.Length % 4096 -or $img.Length -gt 50MB -or [Text.Encoding]::ASCII.GetString($img, 0, 8) -ne 'ANDROID!') { 'STOP: this is not a boot image'; exit 1 }
+# the storage unit that holds boot_a, found by the name in its partition table
+$hit = foreach ($d in Get-Disk | Where-Object { $_.LogicalSectorSize -eq 4096 -and $_.BusType -ne 'USB' }) {
+    $f = [IO.File]::Open("\\.\PhysicalDrive$($d.Number)", 'Open', 'Read', 'ReadWrite'); try { $g = New-Object byte[] 24576; [void]$f.Read($g, 0, 24576) } finally { $f.Close() }
+    if ([Text.Encoding]::ASCII.GetString($g, 4096, 8) -ne 'EFI PART') { continue }
+    for ($o = 8192; $o + 128 -le 24576; $o += 128) { if ([Text.Encoding]::Unicode.GetString($g, $o + 56, 72).Trim([char]0) -eq 'boot_a') { $a = [BitConverter]::ToInt64($g, $o + 32) * 4096; [pscustomobject]@{ Disk = $d.Number; At = $a; Size = ([BitConverter]::ToInt64($g, $o + 40) + 1) * 4096 - $a } } }
+}
+if (@($hit).Count -ne 1 -or $hit.Size -ne $SIZE) { 'STOP: boot_a not found once with its known size'; exit 1 }
+$f = [IO.File]::Open("\\.\PhysicalDrive$($hit.Disk)", 'Open', $(if ($Check) { 'Read' } else { 'ReadWrite' }), 'ReadWrite'); $b = New-Object byte[] $SIZE; $sha = [Security.Cryptography.SHA256]::Create()
+function Read-Part { $f.Position = $hit.At; $n = 0; while ($n -lt $SIZE) { $k = $f.Read($b, $n, [math]::Min(4194304, $SIZE - $n)); if ($k -le 0) { throw 'read ended early' }; $n += $k } }
+function Get-Sum([int]$from, [int]$count) { [BitConverter]::ToString($sha.ComputeHash($b, $from, $count)).Replace('-', '') }
+try {
+    Read-Part; if ([Text.Encoding]::ASCII.GetString($b, 0, 8) -ne 'ANDROID!') { 'STOP: boot_a does not hold a boot image'; exit 1 }
+    if ((Get-Sum 0 $img.Length) -eq $Sha256) { 'This image is in boot_a already.'; exit 0 }; if ($Check) { "boot_a found on disk $($hit.Disk), it holds another image. Nothing was written."; exit 0 }
+    $rest = Get-Sum $img.Length ($SIZE - $img.Length); $f.Position = $hit.At; $f.Write($img, 0, $img.Length); $f.Flush($true); Read-Part
+    if ((Get-Sum 0 $img.Length) -eq $Sha256 -and (Get-Sum $img.Length ($SIZE - $img.Length)) -eq $rest) { 'WRITTEN and read back: right. It counts from the next restart on.' } else { 'STOP: it reads back wrong. Do NOT restart; run this again'; exit 1 }
+} finally { $f.Close() }

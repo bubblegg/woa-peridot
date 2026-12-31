@@ -1,0 +1,51 @@
+; f6rpc.inf - gives the sensor hub of the Poco F6 its settings files (FastRPC), ACPI\F6WA000F, \_SB.RPC0
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6rpc.cat
+DriverVer   = 12/28/2026,1.0.0.1
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6rpc.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Rpc_Inst, ACPI\F6WA000F
+
+[Rpc_Inst.NT]
+CopyFiles = Rpc_Files
+
+[Rpc_Files]
+f6rpc.sys
+
+[Rpc_Inst.NT.Services]
+AddService = f6rpc, 0x00000002, Rpc_Svc
+
+[Rpc_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6rpc.sys
+
+[Rpc_Inst.NT.Wdf]
+KmdfService = f6rpc, Rpc_Wdf
+
+[Rpc_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6rpc install disk"
+Desc = "Poco F6 sensor hub files"

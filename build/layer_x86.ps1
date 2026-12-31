@@ -1,0 +1,21 @@
+# The layer for 32-bit programs: build\f6vid\dx\f6dx11x86.dll. No 32-bit SDK libraries needed: the import libraries are made from the functions the objects really ask for,
+# the C library comes from Windows' own ucrtbase.dll (as with Microsoft's "hybrid CRT": start-up code static, C library from the system)
+param([Parameter(Mandatory)][string]$Sdk, [Parameter(Mandatory)][string]$Llvm, [Parameter(Mandatory)][string]$Msvc, [Parameter(Mandatory)][string]$Out)   # called by build\kit.py
+$ErrorActionPreference='Stop'
+$s=$Sdk; $inc="$s\microsoft.windows.sdk.cpp\c\Include\10.0.28000.0"; $wdk="$s\microsoft.windows.wdk.arm64\c\Include\10.0.28000.0"; $vc=$Msvc; $bin="$Llvm\bin"
+$src=(Split-Path $PSScriptRoot)+'\drivers\f6vid'; $o=$Out; $d="$o\x86"; New-Item -ItemType Directory -Force $d | Out-Null
+[IO.File]::WriteAllText("$d\stub.c","int __acrt_initialize(void){return 1;}int __acrt_uninitialize(int t){return 1;}int __acrt_uninitialize_critical(int t){return 1;}int __acrt_thread_attach(void){return 1;}int __acrt_thread_detach(void){return 1;}")
+$a=@('--target=i686-pc-windows-msvc','/nologo','/c','/O2','/MT','/EHsc','/GS','/std:c++20','/DUNICODE','/D_UNICODE','/D_CRT_SECURE_NO_WARNINGS','-Wno-everything','/imsvc',"$vc\include",'/imsvc',"$inc\ucrt",'/imsvc',"$inc\um",'/imsvc',"$inc\shared",'/imsvc',"$wdk\um",'/imsvc',"$wdk\shared",'/imsvc',"$wdk\km","$src\dx\dxlayer.cpp","$src\user\vstream.cpp","$src\user\vdec.cpp","/Fo$d\")
+& "$bin\clang-cl.exe" $a; if($LASTEXITCODE){ throw 'did not compile' }; & "$bin\clang-cl.exe" --target=i686-pc-windows-msvc /nologo /c /O2 /MT "$d\stub.c" "/Fo$d\stub.obj"; if($LASTEXITCODE){ throw 'stub' }
+$objs='dxlayer','vstream','vdec','stub' | ForEach-Object { "$d\$_.obj" }
+# C library from ucrtbase.dll
+$ex=& "$bin\llvm-readobj.exe" --coff-exports 'C:\Windows\SysWOW64\ucrtbase.dll' | Select-String '^\s+Name: (\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }; [IO.File]::WriteAllText("$d\ucrtbase.def","LIBRARY ucrtbase.dll`nEXPORTS`n"+(($ex | Where-Object { $_ -notmatch '^\?' }) -join "`n")+"`n"); & "$bin\llvm-dlltool.exe" -m i386 -d "$d\ucrtbase.def" -l "$d\ucrt.lib"
+$common=@('/nologo','/dll','/machine:x86',"/def:$o\f6dx11.def","/out:$o\f6dx11x86.dll",'/opt:ref','/opt:icf','/dynamicbase','/nxcompat','/safeseh','/nodefaultlib','libcmt.lib','libvcruntime.lib','libcpmt.lib',"$d\ucrt.lib","/libpath:$vc\lib\x86")
+[IO.File]::WriteAllText("$o\f6dx11.def","EXPORTS`r`n  OpenAdapter10_2`r`n")
+$ErrorActionPreference='Continue'; $u=(& "$bin\lld-link.exe" ($common+$objs+'/errorlimit:0') 2>&1 | ForEach-Object { "$_" }) | Select-String 'undefined symbol: (\S.*)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } | Sort-Object -Unique; $ErrorActionPreference='Stop'
+# lld shows undecorated names; the decorated ones stand in the objects and libraries
+$dlls='kernel32','advapi32','user32','cfgmgr32'; $has=@{}; foreach($n in $dlls){ $has[$n]=@{}; & "$bin\llvm-readobj.exe" --coff-exports "C:\Windows\SysWOW64\$n.dll" | Select-String '^\s+Name: (\S+)' | ForEach-Object { $has[$n][$_.Matches[0].Groups[1].Value]=1 } }
+$sym=@{}; foreach($f in $objs+"$vc\lib\x86\libcmt.lib","$vc\lib\x86\libvcruntime.lib","$vc\lib\x86\libcpmt.lib"){ & "$bin\llvm-nm.exe" --undefined-only --just-symbol-name $f 2>$null | Where-Object { $_ -match '^_(_imp__)?(\w+@\d+)$' } | ForEach-Object { $null=$_ -match '^_(?:_imp__)?(\w+)@(\d+)$'; $sym[$Matches[1]]="$($Matches[1])@$($Matches[2])" } }
+$libs=@(); foreach($n in $dlls){ $l=$sym.Keys | Where-Object { $has[$n][$_] } | Sort-Object; if($n -ne 'kernel32'){ $l=$l | Where-Object { -not $has['kernel32'][$_] } }; if(-not $l){ continue }; [IO.File]::WriteAllText("$d\$n.def","LIBRARY $n.dll`nEXPORTS`n"+(($l | ForEach-Object { $sym[$_] }) -join "`n")+"`n"); & "$bin\llvm-dlltool.exe" -m i386 -k -d "$d\$n.def" -l "$d\$n.lib"; $libs+="$d\$n.lib" }
+& "$bin\lld-link.exe" ($common+$objs+$libs+"$o\version.res"); if($LASTEXITCODE){ throw 'did not link' }
+Get-Item "$o\f6dx11x86.dll" | ForEach-Object { "$($_.Name) $($_.Length)" }; & "$bin\llvm-readobj.exe" --coff-imports --coff-exports "$o\f6dx11x86.dll" | Select-String '^\s+Name:|Symbol:' | ForEach-Object { $_.Line.Trim() } | Select-Object -First 200 | Group-Object { $_ -replace ' .*' } | ForEach-Object { "$($_.Name) $($_.Count)" }

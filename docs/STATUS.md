@@ -1,0 +1,49 @@
+# What works and what does not
+
+State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, firmware `OS2.0.109.0.VNPEUXM`, Windows 11 26H2 (26300).
+
+## Has it been tested?
+| Part | Tested |
+| --- | --- |
+| The drivers and the start image in daily use | yes, on one phone |
+| **A complete installation with the window** | **yes, once**, on 29 December 2026: from an empty folder to a finished Windows, on that same phone, Android removed. It started with a backup made earlier |
+| The kit builder | yes: from an empty folder it makes the same packages and the same start image as on that phone (but for dates and signatures) |
+| Fetch tool | tools, Git, the graphics driver and Mu-Silicium downloaded for real; for the other files copies from earlier were used, with the same checksums |
+| Files over USB | yes, on that phone, also asleep and awake again during a copy. It came after the complete installation: that the setup installs it together with `f6urs` (USB role) has not been tried in one go |
+| Installing Microsoft's compiler from the window | no |
+| Keeping Android next to Windows | only on files and a simulated phone |
+| Recoveries | OrangeFox R12.0 only |
+| Backup | done on that phone with an earlier version of the script |
+| Partition table | yes, also over a Windows that was there before; 256 GB only on files, with a made-up phone |
+| Removing Windows again | only on files and a simulated phone |
+| Any second phone, other firmware, 256 GB | **no** |
+
+## Devices
+| | State |
+| --- | --- |
+| Processor | all speeds and sleep states of the cores. Deeper states of the whole chip are not used yet |
+| Graphics (Adreno 735) | Direct3D 11/12, Vulkan, OpenCL; ARM64, x64 and 32-bit programs; up to 1100 MHz. Under lasting load heat sets the limit (835 to 950 MHz seen) |
+| OpenGL | not included. Microsoft's compatibility pack from the Store has not been tried |
+| Ray tracing | no in Direct3D 12. Vulkan offers it, but gives wrong pictures: do not use it |
+| Screen | 1220 x 2712, 60 and 120 Hz, brightness, off and on. The rate does not lower itself when nothing moves |
+| Video | decoding of H.264, HEVC, VP9 and AV1, encoding of H.264 and HEVC |
+| Touch, buttons | yes |
+| Motion sensor | automatic rotation. Gyroscope and light sensor are not used |
+| Speakers | yes, at Xiaomi's level. Without Xiaomi's calculated speaker protection, so be careful with extreme volume boosters |
+| Headset, microphones, earpiece | Bluetooth audio works. Microphones and earpiece: no |
+| Wi-Fi | 2.4 and 5 GHz, comes up by itself, keeps the factory address |
+| Bluetooth | works. Weaker reception while Wi-Fi is on. The radio used to hang after some starts; not seen in the last nine starts, cause unknown. If it happens, wait one or two minutes or restart the phone. Do not disable it in the device manager, that can make it stay away |
+| USB-C | hubs, keyboard, mouse, storage, charging also through a hub. No screen output |
+| Files on a PC | yes, after a question on the phone. About 25 MB/s to the phone and 19 MB/s from it. Goes on when only the screen switches itself off; the power button ends a running copy |
+| Charging | up to 46 W seen, about 30 W for longer, slower than Android's 90 W |
+| Hibernation | yes |
+| Shutdown | Fast Startup turns into a full shutdown: harmless, the next start takes longer |
+| Mobile network, cameras, fingerprint, NFC, GPS, vibration | no |
+
+## Good to know
+- **Interrupts stay on their core.** Windows normally moves them around; on this phone that can crash Qualcomm's hypervisor, which is signed and cannot be corrected.
+  The setup switches it off. Do not switch it on again (`machine_setup.ps1` explains it).
+- **Test signing** is needed because the drivers carry your own certificate. Some games with anti-cheat refuse to run because of that, or because the phone has no TPM.
+- **Old 32-bit programs** can fail on storage with 4096-byte sectors. The file filter `f6sector` solves that for programs that read directly.
+- The **USB numbers** of the file transfer (1209:0004) are test numbers of [pid.codes](https://pid.codes), until the project has its own.
+- A **stuck start** after a crash happens now and then: hold *Power* for about 10 seconds.

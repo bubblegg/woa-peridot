@@ -1,0 +1,51 @@
+; f6load.inf - answers Qualcomm's Wi-Fi processor driver in place of its loader, loads the 3D firmware for the graphics driver and hands it the shared cache, ACPI\F6WA0009 (\_SB.PILC)
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6load.cat
+DriverVer   = 12/26/2026,1.0.4.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6load.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Ld_Inst, ACPI\F6WA0009
+
+[Ld_Inst.NT]
+CopyFiles = Ld_Files
+
+[Ld_Files]
+f6load.sys
+
+[Ld_Inst.NT.Services]
+AddService = f6load, 0x00000002, Ld_Svc
+
+[Ld_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6load.sys
+
+[Ld_Inst.NT.Wdf]
+KmdfService = f6load, Ld_Wdf
+
+[Ld_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6load install disk"
+Desc = "Poco F6 processor loader record"

@@ -1,0 +1,64 @@
+;
+; f6touch.inf - Poco F6 (peridot) touch screen, FocalTech FT3683G.
+; Stack: ACPI\F6WA0002 (\_SB.TCH0, supplies through the PEP) -> f6touch (lower filter, does the work) -> mshidkmdf -> hidclass
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %Mfg%
+CatalogFile = f6touch.cat
+DriverVer   = 12/23/2026,1.1.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6touch.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTarm64.10.0...16299
+
+[Std.NTarm64.10.0...16299]
+%Desc% = F6T_Inst, ACPI\F6WA0002
+
+[F6T_Inst.NT]
+Include   = MsHidKmdf.inf
+Needs     = MsHidKmdf.NT
+CopyFiles = F6T_Files
+
+[F6T_Files]
+f6touch.sys
+
+[F6T_Inst.NT.HW]
+AddReg = F6T_HW_AddReg
+
+[F6T_HW_AddReg]
+HKR,,"LowerFilters",0x00010000,"f6touch"
+
+[F6T_Inst.NT.Services]
+Include    = MsHidKmdf.inf
+Needs      = MsHidKmdf.NT.Services
+AddService = f6touch,, F6T_Svc
+
+[F6T_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6touch.sys
+
+[F6T_Inst.NT.Wdf]
+KmdfService = f6touch, F6T_Wdf
+
+[F6T_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6touch install disk"
+Desc = "Poco F6 Touch Screen (FT3683G)"

@@ -1,0 +1,53 @@
+; f6pmgl.inf - connection to the ADSP firmware (USB-C port, charger, battery) of the Poco F6, ACPI\F6WA0007 (\_SB.PMGL)
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = UCM
+ClassGuid   = {e6f1aa1c-7f3b-4473-b2e8-c97d8ac71d53}
+Provider    = %Mfg%
+CatalogFile = f6pmgl.cat
+DriverVer   = 12/28/2026,1.1.0.6
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6pmgl.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Pg_Inst, ACPI\F6WA0007
+
+[Pg_Inst.NT]
+CopyFiles = Pg_Files
+
+[Pg_Files]
+f6pmgl.sys
+
+[Pg_Inst.NT.Services]
+AddService = f6pmgl, 0x00000002, Pg_Svc
+
+[Pg_Svc]
+DisplayName   = %SvcDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6pmgl.sys
+Dependencies  = UcmCx
+
+[Pg_Inst.NT.Wdf]
+KmdfService = f6pmgl, Pg_Wdf
+
+[Pg_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg      = "WoA peridot"
+Disk     = "f6pmgl install disk"
+Desc     = "Poco F6 USB-C port, charger and battery"
+SvcDesc  = "Poco F6 ADSP link"

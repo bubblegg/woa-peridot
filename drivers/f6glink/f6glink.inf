@@ -1,0 +1,90 @@
+; f6glink.inf - Qualcomm's connection driver (qcglink7280.sys, unchanged) with the settings of the Poco F6, for ACPI\QCOM0A84, \_SB.GLNK.
+; The driver takes hardware lock n at HWMutexReg_PA + n * (HWMutexReg_Size / 32) and in normal use needs only lock 3. When a processor changes its
+; state it also reads locks 1 to 7 to free those of the stopped one; on this phone that ends in a hard reset by the secure world (proven 2026-12-25).
+; The phone's device tree gives us lock 3 for this memory (qcom,smem: hwlocks = 3, tcsr-mutex at 0x1F40000, step 0x1000).
+; Address of lock 3 with size 4 = step 0: every entry is lock 3, and freeing it after a crash still works.
+; A complete package on purpose: Windows drops service settings that an extension package brings, and without them the phone resets.
+; Qualcomm's own package also starts two recordings (GLINKWPP, GLINKWPPERR) with Windows; left out here, nobody reads them.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %F6%
+CatalogFile = f6glink.cat
+DriverVer   = 12/28/2026,1.0.4056.4401
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+qcglink7280.sys = 1
+
+[Manufacturer]
+%F6% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Name% = Glink_Inst, ACPI\QCOM0A84
+
+[Glink_Inst.NT]
+CopyFiles = Glink_Files
+
+[Glink_Files]
+qcglink7280.sys
+
+[Glink_Inst.NT.HW]
+AddReg = Glink_Acl
+
+[Glink_Acl]
+HKR,,Security,,"D:P(A;;GA;;;BA)(A;;GA;;;SY)"
+
+[Glink_Inst.NT.Services]
+AddService = qcGLINK, 0x00000002, Glink_Svc
+
+[Glink_Svc]
+DisplayName   = %Name%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\qcglink7280.sys
+AddReg        = Glink_Reg
+
+[Glink_Reg]
+HKR,"Parameters","Version",           0x00010001,1
+HKR,"Parameters","HWMutexReg_PA",     0x00010001,0x01F43000   ; lock 3, see above (Qualcomm: 0x01F40000)
+HKR,"Parameters","HWMutexReg_Size",   0x00010001,4            ; step 0, see above (Qualcomm: 0x20000)
+HKR,"Parameters","TZ_WONCE_PA",       0x00010001,0x01FD4000
+HKR,"Parameters","TZ_WONCE_Size",     0x00010001,8
+HKR,"Parameters","IPC_REGISTER_PA",   0x00010001,0x17C0000C
+HKR,"Parameters","IPC_REGISTER_Size", 0x00010001,4
+HKR,"Parameters\SMP2P_interrupts","NumSmp2pInterrupts", 0x00010001,4      ; modem, ADSP, CDSP, Wi-Fi: host in the shared memory, client of the doorbell, signal
+HKR,"Parameters\SMP2P_interrupts\0","Host",      0x00010001,1
+HKR,"Parameters\SMP2P_interrupts\0","Processor", 0x00010001,2
+HKR,"Parameters\SMP2P_interrupts\0","irq",       0x00010001,2
+HKR,"Parameters\SMP2P_interrupts\0","Reserved",  0x00010001,0
+HKR,"Parameters\SMP2P_interrupts\1","Host",      0x00010001,2
+HKR,"Parameters\SMP2P_interrupts\1","Processor", 0x00010001,3
+HKR,"Parameters\SMP2P_interrupts\1","irq",       0x00010001,2
+HKR,"Parameters\SMP2P_interrupts\1","Reserved",  0x00010001,0
+HKR,"Parameters\SMP2P_interrupts\2","Host",      0x00010001,5
+HKR,"Parameters\SMP2P_interrupts\2","Processor", 0x00010001,6
+HKR,"Parameters\SMP2P_interrupts\2","irq",       0x00010001,2
+HKR,"Parameters\SMP2P_interrupts\2","Reserved",  0x00010001,0
+HKR,"Parameters\SMP2P_interrupts\3","Host",      0x00010001,13
+HKR,"Parameters\SMP2P_interrupts\3","Processor", 0x00010001,24
+HKR,"Parameters\SMP2P_interrupts\3","irq",       0x00010001,2
+HKR,"Parameters\SMP2P_interrupts\3","Reserved",  0x00010001,0
+
+[Glink_Inst.NT.Wdf]
+KmdfService = qcGLINK, Glink_Wdf
+
+[Glink_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+F6   = "F6 WoA"
+Disk = "Poco F6 processor connection"
+Name = "Poco F6 processor connection"

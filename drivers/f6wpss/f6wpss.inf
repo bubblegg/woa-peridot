@@ -1,0 +1,87 @@
+; f6wpss.inf - settings of the Poco F6 for Qualcomm's subsystem driver (qcsubsys7280, ACPI\QCOM0AE2, \_SB.WPSS = the Wi-Fi processor).
+; Same keys as Qualcomm's qcsubsys_ext_wpss7280.inf. What differs from it, and why:
+;   UefiLoadedSubsysDetectionStatus 0   the F6's firmware starts this processor (F6AdspDxe, signed image of modem_a), so the driver has to look
+;                                       whether it runs (1 = skip the check: the driver would load an image over the running one)
+;   SubsysUefiLoadedImageAction 1       it runs: take it over as it is (2 = restart it first; without the value the driver takes 0)
+;   UefiLoadedImageTZProcID 6           number of this processor in the secure world (PAS id of the WPSS in Android). When it takes over a running processor
+;                                       the driver always reports it with this number to the loader (here our own f6load), so PIL_TZ stays in "Interfaces"
+;   WaitForVolStartupAppComplete 0      belongs to an app that fetches the firmware from the disk; not here (without the value the driver takes 1 and waits)
+;   DynamicallyObtainedImageConfig 1    Qualcomm's value: the path of the firmware file comes from the Wi-Fi driver. With 0 the driver demands "ImagePath" at
+;                                       its start and refuses the device without it (0xC0000182); a processor that already runs needs no file
+;   IsBugCheckEnabled 0                 a crash of the Wi-Fi processor does not stop Windows (also the driver's default)
+;   F6WPSS.bin                          power requests while the processor starts: none, the firmware has done that. Qualcomm's RWPS.bin is for the 7280
+;   Mappings\TFTP                       files for the processor's file service: none, its firmware opens only /readwrite/server_check.txt, which QcTftpKmdf
+;                                       answers itself. The key must exist, without it the driver refuses the device (0xC0000225)
+;   Desktop\0                           the Wi-Fi card WPSS\VEN_QCOM&DEV_0A28 (driver f6wlan), Qualcomm's values. Its resources come from ACPI, \_SB.WPSS.QWLN;
+;                                       qcsubsys creates it once the processor runs
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Extension
+ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+ExtensionId = {9e2c4b71-0a5f-4d38-8b16-f6a0c3e1d831}
+Provider    = %F6%
+CatalogFile = f6wpss.cat
+DriverVer   = 12/25/2026,1.0.0.6
+PnpLockdown = 1
+
+[DestinationDirs]
+Files = 13
+
+[SourceDisksNames]
+1 = %Disk%
+
+[SourceDisksFiles]
+F6WPSS.bin = 1
+
+[Manufacturer]
+%F6% = Extension,NTARM64.10.0...22000
+
+[Extension.NTARM64.10.0...22000]
+%Name% = Wpss_Ext, ACPI\QCOM0AE2
+
+[Wpss_Ext.NT]
+CopyFiles = Files
+AddReg    = Wpss_Software
+
+[Wpss_Ext.NT.HW]
+AddReg = Wpss_Hardware
+
+[Files]
+F6WPSS.bin
+
+[Wpss_Software]
+HKR,WPSS,"RPE_RestartingClientList",0x00010000,%RPE_GLINK%
+HKR,WPSS,"RPE_PreShutdownClientList",0x00010000,%RPE_WLAN%
+HKR,WPSS,"Interfaces",0x00010000,%IF_TFTP%,%IF_PIL%,%IF_GLINK%
+HKR,WPSS,"IgnoreWdogEnabled",0x00010001,1
+HKR,WPSS,"UefiLoadedSubsysDetectionStatus",0x00010001,0
+HKR,WPSS,"SubsysUefiLoadedImageAction",0x00010001,1
+HKR,WPSS,"UefiLoadedImageTZProcID",0x00010001,6
+
+[Wpss_Hardware]
+HKR,,"IsBugCheckEnabled",0x00010001,0
+HKR,,"WaitForVolStartupAppComplete",0x00010001,0
+HKR,,"DynamicallyObtainedImageConfig",0x00010001,1
+HKR,,FriendlyName,,%Friendly%
+HKR,Resources,"BinaryPath",0x00000000,%13%\F6WPSS.bin
+HKR,Mappings\TFTP,,0x00000010
+HKR,Desktop\0,"DeviceObjectName",0x00000000,"QWLN"
+HKR,Desktop\0,"_HID",0x00000000,"QCOM0A28"
+HKR,Desktop\0,"DeviceType",0x00010001,0x00000012
+HKR,Desktop\0,"_UID",0x00010001,0
+HKR,Desktop\0,"SupriseRemoval",0x00010001,1
+HKR,Desktop\0,"ChildRemoval",0x00010001,1
+HKR,Desktop\0,"FriendlyName",0x00000000,"WLAN Device"
+HKR,Desktop\0,"WaitForD0Entry",0x00010001,1
+HKR,Desktop\0,"SkipDeviceResetConfig",0x00010001,1
+
+[Strings]
+F6        = "F6 WoA"
+Disk      = "Poco F6 Wi-Fi processor settings"
+Name      = "Poco F6 Wi-Fi processor settings"
+Friendly  = "Qualcomm(R) Wireless Processor Subsystem Device"
+IF_TFTP   = "{107A41BF-EB76-4FB8-A567-E7EF56968BBE}"
+IF_PIL    = "{E2EB84C1-4068-4994-A48F-F3AC0D38DC29}"
+IF_GLINK  = "{F9D15453-8335-434c-AA72-FCD925F135F3}"
+RPE_GLINK = "{D76545C4-8B3B-42A0-ABD5-4384EEF95DF8}"
+RPE_WLAN  = "{E5BDC46A-7C8C-441D-BDC7-0093BEC8DA70}"

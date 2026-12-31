@@ -1,0 +1,113 @@
+# Installing
+
+> [!WARNING]
+> **So far this was installed completely on one phone only**, the one it was developed on ([what was tested](STATUS.md)). If you have another one, you are
+> a tester: take only a phone you can do without, and please [report](../CONTRIBUTING.md) how it went.
+>
+> **All apps, photos and files on the phone are deleted.** Copy what you want to keep to another place first; the backup below does not contain them.
+> **Never lock the bootloader again** while anything of this is on the phone: that can make it unusable.
+
+**You need:** a Poco F6 (peridot) with unlocked bootloader and Xiaomi's original system in slot a, a USB data cable, a PC with Windows 11, the
+[platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb`, `fastboot`), a custom recovery for peridot, and a
+**Windows 11 ARM64 image, version 26H2 (build 26300 or newer)**. Older versions do not work with the graphics driver.
+
+**The easy way is `Install.cmd`**, a window that does all of this. The steps below are the same by hand.
+
+`installer\prepare.ps1` puts `adb` and `fastboot` into `work\platform-tools`. Put that folder into your PATH, or name the programs with `-Adb` and `-Fastboot`.
+
+**How to get into fastboot:** hold *Volume Down* while the phone starts.
+
+## 1. Back up the phone
+1. Install a custom recovery that gives the PC root access. OrangeFox R12.0 is the one used here; others such as TWRP should work too but have not been
+   tried. The scripts test yours before they change anything. Xiaomi's own recovery does not work. Install it as described on its page and start it (hold *Volume Up* while the phone starts). Connect the phone to the PC.
+2. Save every partition:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File partition\backup.ps1 -Out D:\f6_backup
+   ```
+
+   About 11 GB. Every copy is compared with the phone. It must end with `BACKUP COMPLETE`.
+3. **Copy the folder to a second place.** It holds your phone's own calibration and radio data. If they are lost, nobody can replace them. Keep them
+   private: they identify your phone.
+
+## 2. Build your kit
+See [BUILD.md](BUILD.md). You get a folder, here `D:\f6_kit`.
+
+## 3. Make room for Windows
+Start the recovery again. First only look (this changes nothing):
+
+```
+powershell -ExecutionPolicy Bypass -File partition\partition.ps1 -Backup D:\f6_backup -WindowsGB 200 -Check
+```
+
+If it says `Everything is ready`, run it without `-Check`. It asks you to type `ERASE` and reads the result back.
+
+The command needs your choice, also together with `-Check`:
+- `-WindowsGB 200`: Android stays, empty like a new phone, and Windows gets 200 GB (at least 64; at least 24 stay for Android). The table has only one free
+  place, so the partition `rawdump`, which only takes memory dumps after a crash, becomes the start partition. Before Android's first start, format the
+  data partition in the recovery. To change over between the two you need the PC for now.
+- `-RemoveAndroid`: Windows gets everything.
+
+## 4. Copy Windows
+In a PowerShell **as administrator**, with the phone in fastboot:
+
+```
+powershell -ExecutionPolicy Bypass -File D:\f6_kit\setup\install.ps1 -Iso D:\Windows11_arm64.iso
+```
+
+The script starts the phone with your `boot.img` and tells you when to **keep pressing Volume Up**. Choose *Mass Storage Mode* on the phone. The
+rest runs by itself and takes 10 to 30 minutes. Keyboards, time zone and formats are taken from your PC, the language from the Windows image. It must end with `ALL STEPS DONE`.
+
+## 5. Install Windows
+Hold *Power* for about 10 seconds until the phone restarts, and keep holding *Volume Down* until fastboot appears. Then:
+
+```
+powershell -ExecutionPolicy Bypass -File D:\f6_kit\setup\make_permanent.ps1 -Backup D:\f6_backup
+```
+
+It starts the recovery, writes your `boot.img` in place of Android's start image (which is in your backup), marks it as good, and starts Windows. Without that mark
+the phone gives up on a start image after 7 starts, so do not just flash it with fastboot. From now on the phone starts Windows by itself. The recovery no longer
+starts, because it needs Android's start image (way back: see below).
+
+**Now leave the phone alone for about 10 minutes.** It installs its drivers in three stages, restarts after each one and shows what it is doing. Touch works after
+the second stage, the full picture after the third. It is finished when the window on the phone says `DONE`.
+
+Afterwards:
+- **Set a password** (*Settings > Accounts > Sign-in options*). The setup made an administrator called "User" without one.
+- Turn off driver updates by Windows Update, so that these drivers are not replaced.
+
+## 6. Check
+Double-click `C:\f6woa\setup\check.cmd` on the phone. It changes nothing and says for every point whether it is right.
+
+## Files between the phone and a PC
+Connect the phone to a PC with a USB cable. The phone asks **Show your files to the PC?** Tap **Show files**, and `Poco F6` appears in the PC's Explorer under
+*This PC*, like Android with *File transfer*. The PC needs no program for it. Until you agree the PC sees an empty phone, and it asks again with every new cable.
+
+- `My files` holds your desktop, documents, downloads, music, pictures and videos, `Drive C` everything that your account may open.
+- The phone has to be awake and signed in. While the files are shown it does not fall asleep by itself.
+- The power button still puts it to sleep, and for the PC that is a pulled cable: a copy that was running stops, start it again. After waking the phone asks again.
+- You do not want it: run `C:\f6woa\setup\file_transfer.ps1 -Remove` as administrator and restart. Without `-Remove` it puts it back.
+
+## If something goes wrong
+| What you see | What to do |
+| --- | --- |
+| Phone stuck at the logo or a blue screen | hold *Power* for about 10 seconds, then fastboot and `fastboot boot boot.img` again |
+| The log says `STOPPED: stage ...` | the setup gave up after two tries, so the phone cannot restart for ever. Look at the last driver named in `C:\f6woa\setup.log` and report it |
+| Windows does not start at all | `fastboot boot boot.img`, press *Volume Up*, *Mass Storage Mode*: the PC sees the Windows partition and you can read `f6woa\setup.log` |
+| A setting is wrong in the check | run `C:\f6woa\setup\machine_setup.ps1` as administrator; it only changes what is wrong |
+| You want to put the kit there again | `install.ps1 -OnlyKit` keeps Windows and your files |
+
+**Never install Qualcomm's own package `qcglink7280`** (for example from a driver collection). With its settings this phone resets without a word.
+
+## Back to Android
+1. If you did step 5: `fastboot flash boot_a D:\f6_backup\boot_a.img`
+2. Start the recovery and run `partition\partition.ps1 -Backup D:\f6_backup -Undo`. This deletes Windows.
+3. Start the recovery once more and format the data partition (OrangeFox and TWRP: *Format data*). Android starts like a new phone.
+
+Only the first step was used here. The undo step was tested on files, not on a phone. If it does not help, Xiaomi's official fastboot package for exactly your
+version restores everything. Do not let its tool lock the bootloader (`clean all`, not `clean all and lock`).
+
+## Updates of this project
+Build a new kit. Copy its `drivers` and `setup` folders over `C:\f6woa` and install the packages that changed with
+`pnputil /add-driver <inf> /install`, then restart. **Exception:** never do that with the graphics driver while Windows runs normally, the phone can hang; there
+is no convenient way for it yet. A new `boot.img` is written with `setup\update_boot.ps1`, in Windows on the phone.

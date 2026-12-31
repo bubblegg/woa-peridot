@@ -1,0 +1,42 @@
+; f6uart.inf - Poco F6: power table of the Bluetooth serial port for Qualcomm's serial driver (qcuart8380, ACPI\QCOM0C16, package unchanged).
+;   F6UART.bin   Qualcomm's table with a pull-up on the receiving pin 43, see make_table.py
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Extension
+ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+ExtensionId = {2a1fc291-93ab-4904-baf0-0733519eaf34}
+Provider    = %F6%
+CatalogFile = f6uart.cat
+DriverVer   = 12/25/2026,1.0.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+Files = 13
+
+[SourceDisksNames]
+1 = %Name%
+
+[SourceDisksFiles]
+F6UART.bin = 1
+
+[Manufacturer]
+%F6% = Extension,NTARM64.10.0...22000
+
+[Extension.NTARM64.10.0...22000]
+%Name% = Uart_Ext, ACPI\QCOM0C16
+
+[Uart_Ext.NT]
+CopyFiles = Files
+
+[Files]
+F6UART.bin
+
+[Uart_Ext.NT.HW]
+AddReg = Uart_Table
+
+[Uart_Table]
+HKR,Resources,"Binary4Wire1",0x00000000,%13%\F6UART.bin
+
+[Strings]
+F6   = "F6 WoA"
+Name = "Poco F6 Bluetooth serial port settings"

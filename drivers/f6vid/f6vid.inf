@@ -1,0 +1,69 @@
+; f6vid.inf - own driver of the video unit (decoding and encoding), ACPI\F6WA000D (\_SB.VID0), with the phone's own firmware for it
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6vid.cat
+DriverVer   = 12/26/2026,1.0.0.1
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6vid.sys    = 1,,
+f6vid_fw.mbn = 1,,
+f6enc.dll    = 1,,
+f6encx86.dll = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Vid_Inst, ACPI\F6WA000D
+
+[Vid_Inst.NT]
+CopyFiles = Vid_Files
+AddReg    = Vid_Mft
+
+[Vid_Files]
+f6vid.sys
+f6vid_fw.mbn
+f6enc.dll
+f6encx86.dll
+
+; the encoders for Windows' media programs, written by mft\make_mft_inf.py
+[Vid_Mft]
+;@MFT@
+
+[Vid_Inst.NT.HW]
+AddReg = Vid_Hw
+
+; who may open the unit: system and administrators everything; everybody else, also restricted and Store programs (browsers decode in a sandbox), reading, which is enough for all commands
+[Vid_Hw]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;WD)(A;;GR;;;RC)(A;;GR;;;AC)(A;;GR;;;S-1-15-2-2)"
+
+[Vid_Inst.NT.Services]
+AddService = f6vid, 0x00000002, Vid_Svc
+
+[Vid_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6vid.sys
+
+[Vid_Inst.NT.Wdf]
+KmdfService = f6vid, Vid_Wdf
+
+[Vid_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6vid install disk"
+Desc = "Poco F6 video unit"

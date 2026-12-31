@@ -1,0 +1,57 @@
+; f6sns.inf - the motion sensor of the Poco F6 for Windows, ACPI\F6WA0010, \_SB.SNS0
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6sns.cat
+DriverVer   = 12/28/2026,1.0.0.1
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6sns.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Sns_Inst, ACPI\F6WA0010
+
+[Sns_Inst.NT]
+CopyFiles = Sns_Files
+
+[Sns_Files]
+f6sns.sys
+
+[Sns_Inst.NT.HW]
+AddReg = Sns_Hw
+
+[Sns_Hw]
+HKR,,"LowerFilters",0x00010000,"vhf"
+
+[Sns_Inst.NT.Services]
+AddService = f6sns, 0x00000002, Sns_Svc
+
+[Sns_Svc]
+DisplayName   = %Desc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6sns.sys
+
+[Sns_Inst.NT.Wdf]
+KmdfService = f6sns, Sns_Wdf
+
+[Sns_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg  = "WoA peridot"
+Disk = "f6sns install disk"
+Desc = "Poco F6 motion sensor"

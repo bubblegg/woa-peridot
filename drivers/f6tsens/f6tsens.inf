@@ -1,0 +1,59 @@
+;
+; f6tsens.inf - Poco F6 (peridot) TSENS thermal sensors, interrupt driven.
+;   ACPI\F6WA0005  TSENS controller (TM0/TM1 registers, upper/lower threshold interrupts)
+;   ACPI\F6WA0006  per-zone sensor device; ACPI thermal zones point at it with the Microsoft thermal _DSM
+;                  (function 2); the driver answers IOCTL_THERMAL_READ_TEMPERATURE.
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6tsens.cat
+DriverVer   = 12/23/2026,1.0.0.3
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6tsens.sys = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%CtlDesc%  = Ts_Inst, ACPI\F6WA0005
+%ZoneDesc% = Ts_Inst, ACPI\F6WA0006
+
+[Ts_Inst.NT]
+CopyFiles = Ts_Files
+
+[Ts_Files]
+f6tsens.sys
+
+[Ts_Inst.NT.Services]
+AddService = f6tsens, 0x00000002, Ts_Svc
+
+[Ts_Svc]
+DisplayName   = %SvcDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6tsens.sys
+
+[Ts_Inst.NT.Wdf]
+KmdfService = f6tsens, Ts_Wdf
+
+[Ts_Wdf]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+Mfg      = "WoA peridot"
+Disk     = "f6tsens install disk"
+CtlDesc  = "Poco F6 TSENS controller"
+ZoneDesc = "Poco F6 TSENS zone sensor"
+SvcDesc  = "Poco F6 TSENS thermal sensor driver"

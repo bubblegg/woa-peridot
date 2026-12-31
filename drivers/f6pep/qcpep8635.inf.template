@@ -1,0 +1,64 @@
+; QualcommPEP (NikkaGames, MIT, see LICENSE) - port for SM8635, Poco F6 "peridot".
+; Stage 1: CPU clocks only (EPSS). Which hardware groups the driver may touch is fixed in Framework\PEP\inc\target_caps.h.
+; ACPI\F6WA0004 is PEP0 in our ACPI table; ROOT\F6WA0004 is only for trying a build without a new UEFI.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %Prov%
+DriverVer   = 12/23/2026,@VERSION@
+CatalogFile.ntarm64 = qcpep.cat
+PnpLockDown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%Prov%=F6,NTARM64.10.0...17763
+
+[F6.NTARM64.10.0...17763]
+%PepDevice.DeviceDesc%=Pep_Device, ACPI\F6WA0004
+%PepDevice.DeviceDesc%=Pep_Device, ROOT\F6WA0004
+
+[Pep_Device.NT]
+CopyFiles=Pep_Device.NT.Copy
+
+[Pep_Device.NT.Copy]
+qcpep.sys
+
+[Pep_Device.NT.Services]
+AddService = qcpep_8480, %SPSVCINST_ASSOCSERVICE%, pep_Service_Inst
+
+[pep_Service_Inst]
+DisplayName    = %pep.SVCDESC%
+ServiceType    = 1
+StartType      = @START@
+ErrorControl   = 1
+ServiceBinary  = %13%\qcpep.sys
+LoadOrderGroup = Base
+AddReg = PEP_8635_Params
+
+[PEP_8635_Params]
+HKR ,Parameters, CpuPerformanceEnable, %REG_DWORD%, 1
+HKR ,Parameters, CpuIdleEnable, %REG_DWORD%, 1
+HKR ,Parameters, EnableBugcheck, %REG_DWORD%, 0
+HKR ,Parameters, WPPEnabled, %REG_DWORD%, 1
+HKR ,Parameters, WppRecorder_UseTimeStamp, %REG_DWORD%, 1
+HKR ,Parameters, WppRecorder_PerBufferMaxBytes, %REG_DWORD%, 0x40000
+; \_SB.CPUn -> (frequency domain, core), made by build\make_ccgp.py
+HKR, Resources, CCGP, %REG_BINARY%, @CCGP@
+
+[SourceDisksNames]
+1 = %DiskId1%,,,""
+
+[SourceDisksFiles]
+qcpep.sys = 1,,
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+Prov = "F6 WoA"
+DiskId1 = "Poco F6 Power Management Disk"
+PepDevice.DeviceDesc = "Qualcomm Power Engine Plug-in (SM8635)"
+pep.SVCDESC = "Qualcomm Power Engine Plug-in Driver (SM8635)"
+REG_DWORD = 0x00010001
+REG_BINARY = 0x00000001

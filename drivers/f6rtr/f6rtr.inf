@@ -1,0 +1,30 @@
+; f6rtr.inf - puts f6ipcc above Qualcomm's router (qcipcrouter7280, ACPI\QCOM0A0D, \_SB.IPC0) as an upper filter.
+; f6ipcc learns this way that the router goes down, and holds back the signals of the other processors from then on (see f6ipcc.c).
+; Needs f6ipcc 1.0.0.2 or later: without that driver, or with an older one, the router does not start.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Extension
+ClassGuid   = {e2f84ce7-8efa-411c-aa69-97454ca4cb57}
+ExtensionId = {b1c6a7f2-3f0e-4c55-9a8d-52e07d94c6a1}
+Provider    = %F6%
+CatalogFile = f6rtr.cat
+DriverVer   = 12/25/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%F6% = Extension,NTARM64.10.0...22000
+
+[Extension.NTARM64.10.0...22000]
+%Name% = Rtr_Ext, ACPI\QCOM0A0D
+
+[Rtr_Ext.NT]
+
+[Rtr_Ext.NT.HW]
+AddReg = Rtr_Filter
+
+[Rtr_Filter]
+HKR,,"UpperFilters",0x00010008,"f6ipcc"
+
+[Strings]
+F6   = "F6 WoA"
+Name = "Poco F6 router shutdown order"

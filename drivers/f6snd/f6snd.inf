@@ -1,0 +1,79 @@
+; f6snd.inf - the speakers of the Poco F6 as a Windows sound output (own driver), ACPI\F6WA000E, \_SB.SND0
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = f6snd.cat
+DriverVer   = 12/28/2026,1.0.0.1
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %Disk%,,,""
+
+[SourceDisksFiles]
+f6snd.sys       = 1,,
+aw882xx_acf.bin = 1,,
+
+[Manufacturer]
+%Mfg% = Std,NTARM64.10.0...16299
+
+[Std.NTARM64.10.0...16299]
+%Desc% = Snd_Inst, ACPI\F6WA000E
+
+[Snd_Inst.NT]
+Include   = ks.inf,wdmaudio.inf
+Needs     = KS.Registration,WDMAUDIO.Registration
+CopyFiles = Snd_Files
+AddReg    = Snd_Reg
+
+[Snd_Files]
+f6snd.sys
+aw882xx_acf.bin
+
+[Snd_Reg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,f6snd.sys
+
+[Snd_Inst.NT.Interfaces]
+AddInterface = {6994AD04-93EF-11D0-A3CC-00A0C9223196}, "Wave", Snd_Wave
+AddInterface = {65E8773E-8F56-11D0-A3B9-00A0C9223196}, "Wave", Snd_Wave
+AddInterface = {EB115FFC-10C8-4964-831D-6DCB02E6F23F}, "Wave", Snd_Wave
+AddInterface = {6994AD04-93EF-11D0-A3CC-00A0C9223196}, "Topology", Snd_Topo
+AddInterface = {DDA54A40-1E4C-11D1-A050-405705C10000}, "Topology", Snd_Topo
+
+[Snd_Wave]
+AddReg = Snd_Wave_Reg
+[Snd_Wave_Reg]
+HKR,,CLSID,,{17CCA71B-ECD7-11D0-B908-00A0C9223196}
+HKR,,FriendlyName,,%Desc%
+
+[Snd_Topo]
+AddReg = Snd_Topo_Reg
+[Snd_Topo_Reg]
+HKR,,CLSID,,{17CCA71B-ECD7-11D0-B908-00A0C9223196}
+HKR,,FriendlyName,,%Topo%
+; the output: any connector, driver tells when a block is done, 48 kHz stereo 24 bit in 32
+HKR,EP\0,"{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2",,"{00000000-0000-0000-0000-000000000000}"
+HKR,EP\0,"{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7",0x00010001,1
+HKR,EP\0,"{E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04},3",0x00000001,41,00,00,00,01,00,00,00,28,00,00,00,FE,FF,02,00,80,BB,00,00,00,DC,05,00,08,00,20,00,16,00,18,00,03,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
+
+[Snd_Inst.NT.Services]
+AddService = f6snd, 0x00000002, Snd_Svc
+
+[Snd_Svc]
+DisplayName   = %SvcDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\f6snd.sys
+
+[Strings]
+Mfg     = "WoA peridot"
+Disk    = "f6snd install disk"
+Desc    = "Poco F6 speakers"
+Topo    = "Poco F6 speakers (path)"
+SvcDesc = "Poco F6 speakers"
