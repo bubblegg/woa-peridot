@@ -7,7 +7,6 @@ State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, fi
 | Feature | Description | State |
 | --- | --- | :---: |
 | CPU | 8 cores, all speeds, sleep states of the cores. Deeper states of the whole chip are not used yet | ✅ |
-| Starting without a PC | after the start image is written, see [INSTALL.md](INSTALL.md#5-install-windows) | ✅ |
 | Internal storage |  | ✅ |
 | Display | 1220 x 2712, 60 and 120 Hz, brightness, off and on. The rate does not lower itself when nothing moves | ✅ |
 | Touchscreen | the touch keyboard comes up when a text field is tapped | ✅ |

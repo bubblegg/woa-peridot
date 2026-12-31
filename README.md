@@ -26,7 +26,6 @@ firmware out of your backup, and builds a *kit* that fits your phone.
 | Files on a PC | the phone appears in the PC's Explorer, like *File transfer* on Android | ✅ |
 | Charging | fast charging works | ✅ |
 | Sleep and hibernation |  | ✅ |
-| Starting without a PC |  | ✅ |
 | Android next to Windows | the installer offers it, but nobody has tried it on a phone yet | ❔ |
 | Games with anti-cheat | some refuse to run, because of test signing or the missing TPM | ⚠️ |
 | OpenGL | not in the driver | ❌ |
