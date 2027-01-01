@@ -10,8 +10,8 @@ A full Windows 11 on ARM for the Xiaomi Poco F6 (peridot, Snapdragon 8s Gen 3), 
 </p>
 
 > [!WARNING]
-> This is a hobby port. **Installing deletes everything on the phone.** Everything was developed on **one phone**, and **nobody has installed it on a second
-> one yet.** Windows runs with test signing on, which weakens its protection against malicious drivers. **Never lock the bootloader again** while Windows is on the phone.
+> This is a hobby port. **Installing deletes everything on the phone.** Everything was developed on **one phone**.
+> Windows runs with test signing on, which weakens its protection against malicious drivers. **Never lock the bootloader again** while Windows is on the phone.
 >
 > **You do this at your own risk.** Nobody involved in this project is responsible for bricked or damaged phones, lost data, or anything else that goes wrong.
 > There is no warranty of any kind. If you are not sure, don't install it.
