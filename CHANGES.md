@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.7
+- **Downloading the parts shows its progress to the end.** The last and largest part (the UEFI source, about 1.5 GB) ran without a sign of life and looked stuck after
+  the graphics driver. A download that was broken off goes on where it can, and one that stands still is given up instead of waiting for ever.
+- **Closing the window during a step is fine now:** opened again, it follows the step that is still running. Before, it crashed when the same step was started again.
+
 ## 2027.1.6
 - **A phone that fell to slot b is set back to slot a by itself**, when installing and when repairing, and slot a is marked as good again. Before, the installer stopped
   there.

@@ -7,7 +7,7 @@ r"""Fetches everything the kit is built from, checks each file by SHA-256 and un
 Nothing of this belongs to the repository: compilers and libraries come from Microsoft and LLVM, the driver packages are Qualcomm's.
 Each one has its own licence. The graphics driver comes from Dell; its installer is never started, only unpacked.
 """
-import argparse, hashlib, json, os, shutil, struct, subprocess, sys, tempfile, urllib.request, zipfile, zlib
+import argparse, hashlib, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, threading, time, urllib.request, zipfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE); WORK = os.path.join(REPO, 'work'); DL = os.path.join(WORK, 'dl')
 L = json.load(open(os.path.join(HERE, 'inputs.json'), encoding='utf-8'))
@@ -25,7 +25,8 @@ def sha(p):
 
 
 def run(*cmd, **k):
-    r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', **k)
+    try: r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', timeout=900, **k)
+    except subprocess.TimeoutExpired: raise SystemExit(f'{os.path.basename(cmd[0])} did not come to an end within 15 minutes')
     if r.returncode: raise SystemExit(f'{os.path.basename(cmd[0])} failed: {(r.stderr or r.stdout)[-800:]}')
 
 
@@ -68,10 +69,54 @@ def download(e, f):
     os.replace(part, f)
 
 
+def git(name, *a):
+    """git with its progress: every 10 %, and a sign of life every 30 seconds. Returns an empty text, or what git said when it failed"""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_HTTP_LOW_SPEED_LIMIT='1', GIT_HTTP_LOW_SPEED_TIME='120')      # nothing at all for two minutes: give up instead of waiting for ever
+    p = subprocess.Popen([os.path.join(WORK, 'git', 'cmd', 'git.exe'), '-c', 'core.longpaths=true', *a], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    t0 = said = time.time(); tail = []; buf = b''; last = None; q = []; end = threading.Event()
+
+    def read():
+        while b := p.stdout.read1(65536): q.append(b)
+        end.set()
+    threading.Thread(target=read, daemon=True).start()
+    while not end.is_set() or q:
+        if not q:
+            end.wait(0.3)
+            if time.time() - said > 30: said = time.time(); print(f'  {name}: still working, {int(said - t0) // 60} min {int(said - t0) % 60} s', flush=True)
+            continue
+        *lines, buf = re.split(rb'[\r\n]+', buf + q.pop(0))
+        for l in (x.decode('utf-8', 'replace').strip() for x in lines if x.strip()):
+            m = re.match(r'(?:remote: )?(Receiving objects|Unpacking objects|Resolving deltas|Updating files):\s+(\d+)%[^,]*(?:, ([\d.]+ [KMG]iB))?', l); c = re.match(r"Cloning into '.*[\\/]([^\\/']+)'", l)
+            if c: print(f'  {name}: part {c[1]}', flush=True); said = time.time(); last = None
+            elif m:
+                k = (m[1], int(m[2]) // 10)
+                if k != last: last = k; said = time.time(); print(f'  {name}: {m[1].lower()} {m[2]} %{", " + m[3] if m[3] else ""}', flush=True)
+            elif not l.startswith('remote: '): tail = (tail + [l])[-12:]
+    return '' if p.wait() == 0 else ' '.join(tail)[-800:] or f'git ended with {p.returncode}'
+
+
+def wipe(d):
+    def writable(f, p, _): os.chmod(p, stat.S_IWRITE); f(p)      # git's own files are read-only
+    if os.path.isdir(d): shutil.rmtree(d, onerror=writable)
+
+
 def clone(e):
-    git = os.path.join(WORK, 'git', 'cmd', 'git.exe'); to = dest(e); env = dict(os.environ, GIT_TERMINAL_PROMPT='0'); g = lambda *a: run(git, '-c', 'core.longpaths=true', *a, env=env)
-    if not os.path.isdir(os.path.join(to, '.git')): g('clone', '--no-checkout', e['url'], to)
-    g('-C', to, 'checkout', '--detach', e['commit']); g('-C', to, 'submodule', 'update', '--init', '--recursive', '--jobs', '4')
+    """also goes on with a download that was broken off (window closed, PC switched off, no connection)"""
+    to = dest(e); n = e['name'].split(' ')[0]; g = lambda *a: git(n, '-C', to, *a); os.makedirs(to, exist_ok=True)
+    must = lambda r: r and sys.exit(f'{e["name"]}: {r}\nStart this step again, it goes on where it stopped.')
+    if os.path.isdir(os.path.join(to, '.git')):
+        for d, _, fs in os.walk(os.path.join(to, '.git')):
+            for f in fs:
+                if f.endswith('.lock') or f.startswith('tmp_pack_'): os.chmod(os.path.join(d, f), stat.S_IWRITE); os.remove(os.path.join(d, f))
+    must(g('init', '-q')); g('remote', 'remove', 'origin'); must(g('remote', 'add', 'origin', e['url'])); have = lambda: not g('cat-file', '-e', e['commit'] + '^{commit}')
+    for i in range(3):
+        if have(): break
+        r = g('fetch', '--progress', '--tags', 'origin', '+refs/heads/*:refs/remotes/origin/*')
+        if r: print(f'  {n}: the connection broke off, trying again ({r[-160:]})', flush=True); time.sleep(3)
+    if not have(): must(r or 'the expected version is not there')
+    must(g('checkout', '-f', '--detach', e['commit'])); sub = ('submodule', 'update', '--init', '--recursive', '--force', '--progress', '--jobs', '4')
+    if g(*sub):      # a part that was broken off in the middle cannot go on: fetch the parts anew
+        print(f'  {n}: fetching its parts once more', flush=True); g('submodule', 'deinit', '--all', '-f'); wipe(os.path.join(to, '.git', 'modules')); must(g(*sub))
     open(mark(e), 'w').write(e['commit'])
 
 
@@ -95,7 +140,7 @@ def main():
     net = [e for e in todo if 'file' not in e or not os.path.exists(os.path.join(DL, e['file']))]
     if net and not a.yes and input(f'Download {len(net)} item(s), {sum(e["size"] for e in net) / 1e9:.1f} GB, from the addresses above? By going on you accept their licences. [y/N] ').strip().lower() != 'y': sys.exit('Nothing downloaded.')
     for e in todo:
-        if e['kind'] == 'git': print('  fetching', e['name'], '(takes a while)'); clone(e); continue
+        if e['kind'] == 'git': print('  fetching', e['name'] + ', the largest part, 5 to 30 minutes', flush=True); clone(e); print('  ready:', e['name'], flush=True); continue
         f = os.path.join(DL, e['file'])
         if not os.path.exists(f):
             try: download(e, f)
@@ -103,7 +148,7 @@ def main():
                 if 'page' in e: sys.exit(f'{e["name"]}: {x}\nThe address may have changed. Open {e["page"]}\n  download {e["file"]}\n  into {DL}\n  and start this step again. Do not run the file.')
                 sys.exit(f'{e["name"]}: {x}')
         elif sha(f) != e['sha256']: sys.exit(f'{f} is damaged or another version. Delete it and start again.')
-        unpack(e, f); print('  ready:', e['name'])
+        print('  unpacking', e['name'], flush=True); unpack(e, f); print('  ready:', e['name'], flush=True)
     print('Everything is there.')
 
 

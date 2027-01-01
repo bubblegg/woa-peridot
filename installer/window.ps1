@@ -7,6 +7,11 @@
 param([string]$Settings, [string]$Pictures, [ValidateSet('install', 'update')][string]$Open = 'install', [string]$Report, [switch]$Fresh, [string]$From)
 $ErrorActionPreference = 'Stop'; Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 $repo = Split-Path $PSScriptRoot; $work = "$repo\work"; New-Item -ItemType Directory -Force $work | Out-Null; if (-not $Settings) { $Settings = "$work\installer.json" }
+# only one window for each folder: two would work on the same files. After getting a new version the old window needs a moment to close
+if (-not $Pictures) {
+    $lock = New-Object Threading.Mutex($false, "F6Installer_$(($repo.ToLower() -replace '[^a-z0-9]', '_'))"); $mine = try { $lock.WaitOne($(if ($Fresh) { 15000 } else { 1500 })) } catch [Threading.AbandonedMutexException] { $true }
+    if (-not $mine) { [void][Windows.MessageBox]::Show('The installer is open already. Please look for its window in the taskbar.', 'Poco F6', 'OK', 'Information'); exit }
+}
 $S = @{ Tools = ''; Backup = ''; Iso = ''; Kit = ''; Country = ''; Done = @(); Checked = ''; WinKit = ''; Serial = '' }
 if (Test-Path $Settings) { $j = [IO.File]::ReadAllText($Settings) | ConvertFrom-Json; foreach ($k in @($S.Keys)) { if ($null -ne $j.$k) { $S[$k] = $j.$k } }; $S.Done = @($S.Done) }
 if (-not $S.Country) { $S.Country = "$((Get-ItemProperty 'HKCU:\Control Panel\International\Geo' -ErrorAction SilentlyContinue).Name)" }
@@ -133,11 +138,24 @@ function Show-Page {
 
 # One job at a time. Its output goes to a file that the window follows, also when the job runs with administrator rights.
 function Start-Job1([string]$id, [string[]]$cmds, [switch]$Admin) {
-    $script:jobId = $id; $script:serial = "$($shared.Serial)"; if ($undo[$id]) { $script:doneBefore = @($S.Done); Clear-Done $id }; $script:out = "$work\installer_$id.log"; $c = "$work\installer_job.cmd"; [IO.File]::WriteAllText($out, ''); $script:seen = 0L; $ui.Log.Clear()
+    $o = "$work\installer_$id.log"; $c = "$work\installer_$id.cmd"
+    # a step that runs on from a window before holds its file
+    try { [IO.File]::WriteAllText($o, '') } catch { Show-Page; Set-Note 'This step is still running from before, in the background. Give it some time and try again. If that does not help, restart the PC; what was downloaded stays.' '#7A4A12'; return }
+    $script:jobId = $id; $script:serial = "$($shared.Serial)"; if ($undo[$id]) { $script:doneBefore = @($S.Done); Clear-Done $id }; $script:out = $o; $script:seen = 0L; $ui.Log.Clear()
     $l = @('@echo off', 'chcp 65001 >nul', 'set PYTHONUTF8=1', 'set PYTHONUNBUFFERED=1', "cd /d `"$repo`""); foreach ($q in $cmds) { $l += "$q >>`"$out`" 2>&1 <nul"; $l += 'if not "%errorlevel%"=="0" goto bad' }; $l += ">>`"$out`" echo EXIT=0", 'exit /b 0', ':bad', ">>`"$out`" echo EXIT=1", 'exit /b 1'
     [IO.File]::WriteAllLines($c, [string[]]$l); $a = @{ FilePath = 'cmd.exe'; ArgumentList = "/c `"`"$c`"`""; WindowStyle = 'Hidden'; PassThru = $true }; if ($Admin) { $a.Verb = 'RunAs' }
     try { $script:job = Start-Process @a } catch { $script:job = $null; Show-Page; Set-Note 'Windows did not get your permission, nothing was started.' '#7A4A12'; return }
+    try { [IO.File]::WriteAllText($jobFile, (@{ Id = $id; Pid = $job.Id; Born = (Get-Born $job.Id); Serial = $serial; Before = @($doneBefore) } | ConvertTo-Json)) } catch { }
     $shared.Pause = $true; Show-Page; Set-Note 'Working ...'
+}
+# The window was closed while a step was running: the step went on. Opened again, the window follows it from its beginning
+$jobFile = "$work\installer_job.json"
+function Get-Born([int]$p) { $x = Get-CimInstance Win32_Process -Filter "ProcessId = $p AND Name = 'cmd.exe'" -ErrorAction SilentlyContinue; if ($x) { $x.CreationDate.ToString('yyyyMMddHHmmssfff') } else { '' } }
+function Resume-Job {
+    $j = try { [IO.File]::ReadAllText($jobFile) | ConvertFrom-Json } catch { $null }; if (-not $j -or -not $j.Born -or (Get-Born $j.Pid) -ne $j.Born) { return $false }
+    $p = try { [Diagnostics.Process]::GetProcessById($j.Pid) } catch { $null }; if (-not $p) { return $false }
+    $script:jobId = $j.Id; $script:serial = "$($j.Serial)"; $script:doneBefore = @($j.Before); $script:out = "$work\installer_$($j.Id).log"; $script:seen = 0L; $script:job = $p; $shared.Pause = $true
+    $script:tab = $(if ($j.Id -like 'u_*') { 'update' } else { 'install' }); if ($j.Id -in 'u_kit', 'u_fix', 'u_follow') { $ui.Fix.IsChecked = $true }; for ($i = 0; $i -lt $steps.Count; $i++) { if ($steps[$i].Id -eq $j.Id) { $script:cur = $i } }; $true
 }
 function Read-Output {
     if (-not $out -or -not (Test-Path $out)) { return }; $f = [IO.File]::Open($out, 'Open', 'Read', 'ReadWrite'); try { if ($f.Length -le $seen) { return }; $f.Position = $seen; $b = New-Object byte[] ($f.Length - $seen); $n = $f.Read($b, 0, $b.Length); $script:seen += $n } finally { $f.Close() }
@@ -210,7 +228,7 @@ function Show-News {
     foreach ($b in 'NewsGet', 'UpdGet') { $ui[$b].IsEnabled = -not $job }
 }
 function Show-Update {
-    $here = Get-Version "$repo\CHANGES.md"; $script:plan = @(Get-Plan); $todo = @($plan | Where-Object Todo); $b = Test-Backup
+    $here = Get-Version "$repo\CHANGES.md"; $ui.UpdList.Visibility = $(if ($job) { 'Collapsed' } else { 'Visible' }); $script:plan = @(Get-Plan); $todo = @($plan | Where-Object Todo); $b = Test-Backup
     $fix = [bool]$ui.Fix.IsChecked; $ui.Fix.IsEnabled = -not $job; $ui.Head.Text = $(if ($fix) { 'Repair and update the phone' } else { 'Update the phone' })
     $ui.Text.Text = $(if ($fix) { 'Puts all drivers, settings and start files of this version into the phone''s Windows from outside. Windows, your programs and your files stay. Bring the phone to fastboot (hold Volume Down while it starts) or to the recovery.' } else { 'For a phone that has this Windows already. Brings new drivers, settings and features; Windows, your programs and your files stay. The phone restarts once.' })
     $new = -not $phone.project -or (Test-Newer $here $phone.project)
@@ -265,12 +283,16 @@ $ui.TabI.Add_Click({ Set-Tab 'install' }); $ui.TabU.Add_Click({ Set-Tab 'update'
 $ui.UpdLook.Add_Click({ Start-Job1 u_look @("$ps installer\phone.ps1 -Read `"$repFile`"") }); $ui.UpdBack.Add_Click({ Use-Backup }); $ui.Fix.Add_Checked({ Show-Page }); $ui.Fix.Add_Unchecked({ Show-Page })
 $ui.Go.Add_Click({ Start-Step }); $ui.Side.Add_Click({ Start-Side }); $ui.Have.Add_Click({ Use-Backup }); $ui.Only.Add_Checked({ Show-Space }); $ui.Next.Add_Click({ Update-Results; if (Test-Done $cur) { $script:cur++ }; Show-Page }); $ui.Size.Add_ValueChanged({ Show-Space }); $ui.Keep.Add_Checked({ Show-Space }); $ui.Drop.Add_Checked({ Show-Space })
 $timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(300); $timer.Add_Tick({ $ui.Phone.Text = $(if ($job) { 'busy with this step' } else { $names["$($shared.Phone)"] }); if ($job) { $gone = try { $job.HasExited } catch { $false }; Read-Output; if ($job -and $gone) { $script:quiet++; if ($quiet -gt 5) { [IO.File]::AppendAllText($out, "The step ended without a result.`r`nEXIT=1`r`n") } } else { $script:quiet = 0 } } elseif ($shared.News) { Read-News } })
-$win.Add_Closing({ if ($job -and -not (Confirm-It "A step is still running. Closing the window does not stop it.`n`nClose anyway?")) { $_.Cancel = $true } })
+$win.Add_Closing({ if ($job -and -not (Confirm-It "A step is still running. Closing the window does not stop it; open the installer again to see how far it is.`n`nClose anyway?")) { $_.Cancel = $true } })
 # settings of a window from before 2027.1.2 do not know which backup was checked and which kit is on the phone
 if ($S.Done -contains 'backup' -and -not $S.Checked) { $S.Checked = $S.Backup }; if ($S.Done -contains 'win' -and -not $S.WinKit) { $S.WinKit = $S.Kit }
 Update-Results; while ($cur -lt $steps.Count - 1 -and (Test-Done $cur)) { $cur++ }; $tab = $Open; if ($Report) { $phone = [IO.File]::ReadAllText($Report) | ConvertFrom-Json }; Show-Page; if ($Fresh) { Set-Note "This installer is version $(Get-Version "$repo\CHANGES.md") now." '#1F4D36' }
 if ($Pictures) {
     $win.WindowStartupLocation = 'Manual'; $win.Left = -3000; $win.ShowInTaskbar = $false; $win.Show(); $q = { param($n) $win.UpdateLayout(); $r = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$win.ActualWidth, [int]$win.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32); $r.Render($win); $e = New-Object Windows.Media.Imaging.PngBitmapEncoder; $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($r)); $f = [IO.File]::Create("$Pictures\$n.png"); $e.Save($f); $f.Close() }
     if ($Open -eq 'update') { & $q 'update'; $win.Close() } else { for ($i = 0; $i -lt $steps.Count; $i++) { $script:cur = $i; Show-Page; & $q "page$($i + 1)"; if ($steps[$i].Id -eq 'room') { $ui.Drop.IsChecked = $true; Show-Space; & $q 'page5b' } }; $win.Close() }
-} else { $timer.Start(); [void]$win.ShowDialog() }
+} else {
+    # whatever goes wrong behind a button: say it, and keep the window open
+    $win.Dispatcher.Add_UnhandledException({ $_.Handled = $true; $m = $_.Exception.GetBaseException().Message; try { [IO.File]::AppendAllText("$work\installer_error.log", "$(Get-Date -Format s) $($_.Exception)`r`n") } catch { }; Set-Note "Something went wrong: $m`nDetails are in work\installer_error.log." '#7A2A2A' })
+    if (Resume-Job) { Show-Page; Set-Note 'This step kept running while the window was closed. It goes on here ...' }; $timer.Start(); [void]$win.ShowDialog()
+}
 $shared.Stop = $true; $timer.Stop()
