@@ -80,6 +80,7 @@ namespace F6Files
 
         public string DeviceName = "Poco F6", Serial = "F6WOA0001", Version = "1.0";
         public Func<int> Battery = () => 100;
+        public Action<string> Received = p => { };          // a file from the PC is here completely
         public Action SessionOpened = () => { };            // the PC wants to look: time to ask on the phone
         public Action<string> Log = s => { };
         public Action<string> Trace;                        // only for looking for a fault: every request and its answer, without names
@@ -246,7 +247,7 @@ namespace F6Files
                 if (good && pendingTime != DateTime.MinValue) try { File.SetLastWriteTime(i.Path, pendingTime); } catch (IOException) { }
             }
             finally { if (good) pending = null; else lock (gate) DropPending(); }
-            if (bad != null) throw bad; if (!good) throw new Stop(Incomplete);
+            if (bad != null) throw bad; if (!good) throw new Stop(Incomplete); Received(i.Path);
         }
 
         // a file that was announced but never arrived completely

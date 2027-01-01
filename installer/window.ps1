@@ -1,9 +1,12 @@
-# The installer window (started by Install.cmd). It only collects answers and runs the same scripts that docs\INSTALL.md describes, one step after the other.
-#   -Settings <file>   where the answers are kept        -Pictures <folder>   for tests: saves a picture of every page and closes
-param([string]$Settings, [string]$Pictures)
+# The installer window (started by Install.cmd). It only collects answers and runs the same scripts that docs\INSTALL.md describes.
+#   Tab "Install"   one step after the other. A step opens only when the result of every step before it is really there, not just because it worked once
+#   Tab "Update"    for a phone that has this Windows: what is on it, what is new, and bringing only that. Windows, programs and files stay
+#   -Open update   starts with that tab      -Settings <file>   where the answers are kept
+#   for tests: -Pictures <folder>   saves a picture of every page and closes      -Report <file>   what a phone would say about itself
+param([string]$Settings, [string]$Pictures, [ValidateSet('install', 'update')][string]$Open = 'install', [string]$Report)
 $ErrorActionPreference = 'Stop'; Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 $repo = Split-Path $PSScriptRoot; $work = "$repo\work"; New-Item -ItemType Directory -Force $work | Out-Null; if (-not $Settings) { $Settings = "$work\installer.json" }
-$S = @{ Tools = ''; Backup = ''; Iso = ''; Kit = ''; Country = ''; Done = @() }
+$S = @{ Tools = ''; Backup = ''; Iso = ''; Kit = ''; Country = ''; Done = @(); Checked = ''; WinKit = ''; Serial = '' }
 if (Test-Path $Settings) { $j = [IO.File]::ReadAllText($Settings) | ConvertFrom-Json; foreach ($k in @($S.Keys)) { if ($null -ne $j.$k) { $S[$k] = $j.$k } }; $S.Done = @($S.Done) }
 if (-not $S.Country) { $S.Country = "$((Get-ItemProperty 'HKCU:\Control Panel\International\Geo' -ErrorAction SilentlyContinue).Name)" }
 if ($S.Country -notmatch '^[A-Z]{2}$') { $S.Country = (New-Object Globalization.RegionInfo (Get-Culture).Name).TwoLetterISORegionName }
@@ -23,12 +26,22 @@ $py = "$work\python\python.exe"; function Get-Tool([string]$n) { foreach ($e in 
 </Window.Resources>
 <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="270"/><ColumnDefinition/></Grid.ColumnDefinitions>
  <Border Background="#1B1F26" Padding="18"><DockPanel>
-  <TextBlock DockPanel.Dock="Top" Text="Poco F6" FontSize="24" FontWeight="Bold"/><TextBlock DockPanel.Dock="Top" Text="Windows 11 installer" Foreground="#AEB8C6" Margin="0,0,0,18"/>
+  <TextBlock DockPanel.Dock="Top" Text="Poco F6" FontSize="24" FontWeight="Bold"/><TextBlock DockPanel.Dock="Top" Text="Windows 11 installer" Foreground="#AEB8C6" Margin="0,0,0,14"/>
+   <Grid DockPanel.Dock="Top" Margin="0,0,0,18"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><Button x:Name="TabI" Content="Install" Padding="8,8" Margin="0,0,4,0"/><Button x:Name="TabU" Grid.Column="1" Content="Update" Padding="8,8" Margin="4,0,0,0"/></Grid>
   <Border DockPanel.Dock="Bottom" Background="#262C36" CornerRadius="6" Padding="12"><StackPanel><TextBlock Text="Phone" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="Phone" Text="looking ..." FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></Border>
   <StackPanel x:Name="Steps"/></DockPanel></Border>
  <Grid Grid.Column="1" Margin="28,22"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
   <StackPanel><TextBlock x:Name="Head" FontSize="24" FontWeight="SemiBold"/><TextBlock x:Name="Text" TextWrapping="Wrap" Foreground="#C6CED9" Margin="0,8,0,16" LineHeight="21"/></StackPanel>
   <StackPanel Grid.Row="1">
+   <StackPanel x:Name="Upd" Visibility="Collapsed">
+    <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdGet" Content="Get the new version" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/><Button x:Name="UpdNet" Content="Look on GitHub" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="This installer" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdHere" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
+    <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdLook" Content="Look at the phone" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="Phone" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdPhone" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
+    <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdBack" Content="Choose" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="Backup of this phone (its keys are needed to build drivers)" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdBackT" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
+    <ListView x:Name="UpdList" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Height="172" Margin="0,2,0,12" Background="#101318" Foreground="#E9EDF2" BorderThickness="0" FontSize="13" AutomationProperties.Name="Drivers on the phone and in this version">
+     <ListView.Resources><Style TargetType="GridViewColumnHeader"><Setter Property="Background" Value="#262C36"/><Setter Property="Foreground" Value="#AEB8C6"/><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="GridViewColumnHeader"><Border Background="{TemplateBinding Background}" Padding="8,5"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter></Style></ListView.Resources>
+     <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="Foreground" Value="{Binding Color}"/><Setter Property="Focusable" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListViewItem"><Border Padding="2,3"><GridViewRowPresenter/></Border></ControlTemplate></Setter.Value></Setter></Style></ListView.ItemContainerStyle>
+     <ListView.View><GridView AllowsColumnReorder="False"><GridViewColumn Header="What" Width="318" DisplayMemberBinding="{Binding What}"/><GridViewColumn Header="On the phone" Width="125" DisplayMemberBinding="{Binding Have}"/><GridViewColumn Header="In this version" Width="125" DisplayMemberBinding="{Binding New}"/><GridViewColumn Header="" Width="90" DisplayMemberBinding="{Binding State}"/></GridView></ListView.View></ListView>
+   </StackPanel>
    <Grid x:Name="Files" Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="46"/><RowDefinition Height="46"/></Grid.RowDefinitions>
     <TextBlock Text="Windows 11 ARM64 image" VerticalAlignment="Center" FontWeight="SemiBold"/><TextBox x:Name="Iso" Grid.Column="1" VerticalAlignment="Center"/><Button x:Name="IsoB" Grid.Column="2" Content="Choose" Padding="12,6" Margin="8,0,0,0" VerticalAlignment="Center"/>
     <TextBlock Grid.Row="1" Text="Country (two letters)" VerticalAlignment="Center"/><StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal"><TextBox x:Name="Country" Width="60" MaxLength="2" CharacterCasing="Upper" VerticalAlignment="Center"/><TextBlock Text="taken from this PC; decides the allowed Wi-Fi channels" Foreground="#AEB8C6" VerticalAlignment="Center" Margin="12,0,0,0"/></StackPanel>
@@ -70,26 +83,49 @@ function Show-Space {
     $ui.SpaceNote.Text = $(if ($keep) { 'Android starts empty, like a new phone. One of the two starts by itself; to change over you need the PC for now.' } elseif ($only) { 'Puts the original layout back. Android starts empty, like a new phone.' } else { 'Android does not start any more. If you want it back later, come here again and choose "Remove Windows".' })
 }
 function Set-Note([string]$t, [string]$c = '#262C36') { $ui.Note.Text = $t; $ui.NoteB.Background = Get-Color $c; $ui.NoteB.Visibility = $(if ($t) { 'Visible' } else { 'Collapsed' }) }
-function Test-Done([int]$i) { $S.Done -contains $steps[$i].Id }
+# Is the result of a step really there? Empty text = yes, otherwise what is missing. "It worked once" is not enough: folders get moved, files deleted, another phone connected
+$need = 'boot_a', 'boot_b', 'vendor_boot_a', 'recovery_a', 'persist', 'modemst1', 'modemst2', 'fsg', 'fsc', 'super', 'modem_a', 'dsp_a', 'bluetooth_a', 'gpt_sda_first1M', 'gpt_sda_last1M'
+function Test-Parts {
+    $l = [IO.File]::ReadAllText("$repo\build\inputs.json") | ConvertFrom-Json; foreach ($e in $l) { $m = "$work\$($e.to -replace '/', '\')\.f6_done"; $w = if ($e.sha256) { $e.sha256 } else { $e.commit }; if (-not (Test-Path $m) -or [IO.File]::ReadAllText($m) -ne $w) { return "$($e.name) is missing" } }
+    $c = "$work\signing\thumbprint.txt"; if (-not (Test-Path $c) -or -not (Test-Path "Cert:\CurrentUser\My\$([IO.File]::ReadAllText($c).Trim())")) { return 'your certificate for the drivers is missing' }; ''
+}
+function Test-Backup { if (-not $S.Backup -or -not (Test-Path $S.Backup)) { return "the backup folder $($S.Backup) is not there" }; $m = @($need | Where-Object { -not (Test-Path "$($S.Backup)\$_.img") }); if ($m) { return "the backup is not complete, $($m[0]).img is missing" }; if ($S.Checked -ne $S.Backup) { return 'this backup has not been checked yet' }; '' }
+function Test-Tools { foreach ($f in "$($S.Tools)\adb", "$($S.Tools)\fastboot") { if (-not (Test-Path "$f.exe") -and -not (Test-Path "$f.cmd")) { return 'adb and fastboot are missing' } }; if (-not (Test-Path $py)) { return 'Python is missing' }; '' }
+function Test-Result([string]$id) {
+    switch ($id) {
+        'files' { $r = Test-Tools; if ($r) { return $r }; if (-not $S.Iso -or -not (Test-Path $S.Iso -PathType Leaf)) { return 'the Windows image is not there any more' }; if ($dirty) { return 'you changed something here, press "Prepare"' }; '' }
+        'backup' { Test-Backup }
+        'get' { Test-Parts }
+        'kit' { foreach ($f in 'boot.img', 'drivers', 'setup\install.ps1', 'setup\checksums.json') { if (-not $S.Kit -or -not (Test-Path "$($S.Kit)\$f")) { return 'the kit is not there any more' } }; '' }
+        'win' { if ($S.WinKit -ne $S.Kit) { return 'you built another kit since' }; '' }
+        default { '' }
+    }
+}
+$why = @{}; function Update-Results { $script:why = @{}; foreach ($p in $steps) { $script:why[$p.Id] = if ($S.Done -notcontains $p.Id) { 'open' } else { Test-Result $p.Id } } }
+function Test-Done([int]$i) { -not $why[$steps[$i].Id] }
+# what has to be done anew when a step runs again, whatever comes out of it
+$undo = @{ files = @('files'); backup = @('backup'); get = @('get'); kit = @('kit', 'win', 'keep'); room = @('room', 'win', 'keep'); win = @('win', 'keep'); keep = @('keep') }
+function Clear-Done([string]$id) { $S.Done = @($S.Done | Where-Object { $_ -notin $undo[$id] }); Save-Settings }
 function Test-Open([int]$i) { for ($k = 0; $k -lt $i; $k++) { if (-not (Test-Done $k)) { return $false } }; $true }      # a step opens when all before it are done
 function Show-Steps {
-    $ui.Steps.Children.Clear()
+    $ui.Steps.Children.Clear(); if ($tab -eq 'update') { return }
     for ($i = 0; $i -lt $steps.Count; $i++) {
-        $d = $S.Done -contains $steps[$i].Id; $b = New-Object Windows.Controls.Button; $b.Style = $win.FindResource('Quiet'); $b.Margin = '0,0,0,6'; $b.Padding = '12,9'; $b.Background = Get-Color $(if ($i -eq $cur) { '#2F6FED' } else { '#1B1F26' }); $b.Tag = $i; $b.IsEnabled = -not $job -and (Test-Open $i)
+        $d = (Test-Done $i) -and (Test-Open $i); $b = New-Object Windows.Controls.Button; $b.Style = $win.FindResource('Quiet'); $b.Margin = '0,0,0,6'; $b.Padding = '12,9'; $b.Background = Get-Color $(if ($i -eq $cur) { '#2F6FED' } else { '#1B1F26' }); $b.Tag = $i; $b.IsEnabled = -not $job -and (Test-Open $i)
         $t = New-Object Windows.Controls.TextBlock; $t.Width = 200; $t.Text = "$(if ($d) { [char]0x2713 } else { $i + 1 })   $($steps[$i].Head)"; $b.Content = $t; $b.Add_Click({ $script:cur = [int]$this.Tag; Show-Page }); [void]$ui.Steps.Children.Add($b)
     }
 }
 function Show-Page {
-    while (-not (Test-Open $cur)) { $script:cur-- }; $p = $steps[$cur]; $ui.Head.Text = $p.Head; $ui.Text.Text = $p.Text; $ui.Go.Content = $p.Go; $ui.Files.Visibility = $(if ($p.Id -eq 'files') { 'Visible' } else { 'Collapsed' }); $ui.Space.Visibility = $(if ($p.Id -eq 'room') { 'Visible' } else { 'Collapsed' })
+    $u = $tab -eq 'update'; foreach ($b in 'TabI', 'TabU') { $ui[$b].Background = Get-Color $(if (($b -eq 'TabU') -eq $u) { '#2F6FED' } else { '#343B46' }); $ui[$b].IsEnabled = -not $job }; $ui.Upd.Visibility = $(if ($u) { 'Visible' } else { 'Collapsed' }); if ($u) { Show-Update; return }
+    Update-Results; while (-not (Test-Open $cur)) { $script:cur-- }; $p = $steps[$cur]; $ui.Head.Text = $p.Head; $ui.Text.Text = $p.Text; $ui.Go.Content = $p.Go; $ui.Files.Visibility = $(if ($p.Id -eq 'files') { 'Visible' } else { 'Collapsed' }); $ui.Space.Visibility = $(if ($p.Id -eq 'room') { 'Visible' } else { 'Collapsed' })
     $ui.Side.Visibility = $(if ($p.Id -in 'room', 'backup' -or ($p.Id -eq 'files' -and $needCompiler)) { 'Visible' } else { 'Collapsed' }); $ui.Side.Content = $(if ($p.Id -eq 'files') { 'Install the compiler' } else { 'Start the recovery' }); $ui.Have.Visibility = $(if ($p.Id -eq 'backup') { 'Visible' } else { 'Collapsed' }); $ui.Next.Visibility = $(if ($cur -lt $steps.Count - 1) { 'Visible' } else { 'Collapsed' })
     if ($p.Id -eq 'room') { $ui.Only.Visibility = $(if (Test-Path "$($S.Backup)\new_table\plan.txt") { 'Visible' } else { 'Collapsed' }); $script:total = [int](Get-Total); if ($total -ge 88) { $v = $ui.Size.Value; $ui.Size.Minimum = 64; $ui.Size.Maximum = $total - 25; if ($v -lt 64) { $ui.Size.Value = [math]::Round($total / 2) } }; Show-Space }
     foreach ($b in 'Go', 'Side', 'Have') { $ui[$b].IsEnabled = -not $job }; $ui.Next.IsEnabled = -not $job -and (Test-Done $cur)
-    Set-Note $(if ($S.Done -contains $p.Id) { 'Done.' } else { '' }) '#1F4D36'; Show-Steps
+    if (Test-Done $cur) { Set-Note 'Done.' '#1F4D36' } elseif ($why[$p.Id] -ne 'open') { Set-Note "This step has to be done again: $($why[$p.Id])." '#8A5A00' } else { Set-Note '' }; Show-Steps
 }
 
 # One job at a time. Its output goes to a file that the window follows, also when the job runs with administrator rights.
 function Start-Job1([string]$id, [string[]]$cmds, [switch]$Admin) {
-    $script:jobId = $id; $script:out = "$work\installer_$id.log"; $c = "$work\installer_job.cmd"; [IO.File]::WriteAllText($out, ''); $script:seen = 0L; $ui.Log.Clear()
+    $script:jobId = $id; $script:serial = "$($shared.Serial)"; if ($undo[$id]) { $script:doneBefore = @($S.Done); Clear-Done $id }; $script:out = "$work\installer_$id.log"; $c = "$work\installer_job.cmd"; [IO.File]::WriteAllText($out, ''); $script:seen = 0L; $ui.Log.Clear()
     $l = @('@echo off', 'chcp 65001 >nul', 'set PYTHONUTF8=1', 'set PYTHONUNBUFFERED=1', "cd /d `"$repo`""); foreach ($q in $cmds) { $l += "$q >>`"$out`" 2>&1 <nul"; $l += 'if not "%errorlevel%"=="0" goto bad' }; $l += ">>`"$out`" echo EXIT=0", 'exit /b 0', ':bad', ">>`"$out`" echo EXIT=1", 'exit /b 1'
     [IO.File]::WriteAllLines($c, [string[]]$l); $a = @{ FilePath = 'cmd.exe'; ArgumentList = "/c `"`"$c`"`""; WindowStyle = 'Hidden'; PassThru = $true }; if ($Admin) { $a.Verb = 'RunAs' }
     try { $script:job = Start-Process @a } catch { $script:job = $null; Show-Page; Set-Note 'Windows did not get your permission, nothing was started.' '#7A4A12'; return }
@@ -100,19 +136,22 @@ function Read-Output {
     $t = [Text.Encoding]::UTF8.GetString($b, 0, $n); $ui.Log.AppendText(($t -replace 'EXIT=\d\s*', '')); $ui.Log.ScrollToEnd()
     if ($t -match 'NOW: (.+)') { Set-Note $Matches[1].Trim() '#8A5A00' }; if ($t -match 'phone found') { Set-Note 'The phone is connected. You can let go of the buttons; the rest runs by itself.' }
     if ($t -match 'NEED COMPILER') { $script:needCompiler = $true } elseif ($t -match 'compiler: installed') { $script:needCompiler = $false }
-    if ($t -match 'EXIT=(\d)') { $ok = $Matches[1] -eq '0'; $id = $jobId; $script:job = $null; $shared.Pause = $false; if ($id -eq 'backup' -and -not $ok -and $before) { $S.Backup = $before }; $script:before = ''; if ($ok -and $id -and $id -ne 'side') { $S.Done = @(@($S.Done) + $id | Select-Object -Unique); Save-Settings }; Show-Page; if ($ok) { Set-Note $(if ($id -in 'side', 'keep') { $(if ($t -match 'WINDOWS REMOVED') { 'Windows is removed. Now choose "Format data" in the recovery, then start Android.' } elseif ($id -eq 'keep') { 'The phone installs Windows now. Follow it on the phone; nothing is left to do here.' } else { 'Done.' }) } else { 'Done. Go on with "Next step".' }) '#1F4D36' } else { Set-Note 'That did not work. The last lines below say why. Nothing goes on by itself; you can try again.' '#7A2A2A'; if ($id -eq 'files' -and $needCompiler) { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, Windows asks for permission; you accept Microsoft's licence with it), then `"Prepare`" again." '#8A5A00' } } }
+    if ($t -match 'EXIT=(\d)') { $ok = $Matches[1] -eq '0'; $id = $jobId; $script:job = $null; $shared.Pause = $false; if ($id -eq 'backup' -and -not $ok -and $before) { $S.Backup = $before; $S.Done = $doneBefore; $ui.Backup.Text = $before; Save-Settings }; $script:before = ''
+        if ($ok -and $undo[$id]) { $S.Done = @(@($S.Done) + $id | Select-Object -Unique); switch ($id) { 'backup' { $S.Checked = $S.Backup } 'win' { $S.WinKit = $S.Kit } 'room' { $S.Serial = $serial } }; Save-Settings }
+        if ($id -like 'u_*') { Complete-Update $id $ok $t; return }; Show-Page; if ($ok) { Set-Note $(if ($id -in 'side', 'keep') { $(if ($t -match 'WINDOWS REMOVED') { 'Windows is removed. Now choose "Format data" in the recovery, then start Android.' } elseif ($id -eq 'keep') { 'The phone installs Windows now. Follow it on the phone; nothing is left to do here.' } else { 'Done.' }) } else { 'Done. Go on with "Next step".' }) '#1F4D36' } else { Set-Note 'That did not work. The last lines below say why. Nothing goes on by itself; you can try again.' '#7A2A2A'; if ($id -eq 'files' -and $needCompiler) { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, Windows asks for permission; you accept Microsoft's licence with it), then `"Prepare`" again." '#8A5A00' } } }
 }
 function Read-Fields { foreach ($k in 'Backup', 'Iso', 'Country') { $S[$k] = $ui[$k].Text.Trim().Trim('"') }; if (-not $S.Kit) { $S.Kit = "$work\kit" }; Save-Settings }
 function Confirm-It([string]$t) { [Windows.MessageBox]::Show($win, $t, 'Poco F6', 'YesNo', 'Warning', 'No') -eq 'Yes' }
 
 function Start-Step {
-    $p = $steps[$cur]; $adb = Get-Tool adb; $fb = Get-Tool fastboot; $b = $S.Backup
+    if ($tab -eq 'update') { Start-Update; return }; if (-not (Test-Open $cur)) { Show-Page; return }; $p = $steps[$cur]; $adb = Get-Tool adb; $fb = Get-Tool fastboot; $b = $S.Backup
     if ($p.Id -ne 'files' -and -not ($adb -and $fb)) { Set-Note 'First do the step "Get ready".' '#7A4A12'; return }
     # step "win": the installer waits by itself, also for a phone that shows its storage already
     if ($p.Need -and $shared.Phone -ne $p.Need -and -not ($p.Id -eq 'win' -and $shared.Phone -eq 'none')) { Set-Note "The phone has to be in $(if ($p.Need -eq 'recovery') { 'the recovery' } else { 'fastboot' }) for this." '#7A4A12'; return }
+    if ($p.Id -in 'win', 'keep' -and $S.Serial -and $shared.Serial -and $shared.Serial -ne $S.Serial) { Set-Note 'This is another phone than the one you made room on. Connect that one, or start again at "Back up the phone" for this one.' '#7A2A2A'; return }
     switch ($p.Id) {
         'files' {
-            Read-Fields; $bad = @(); if (-not $S.Iso -or -not (Test-Path $S.Iso -PathType Leaf)) { $bad += 'choose the Windows image' }; if ($S.Country -notmatch '^[A-Z]{2}$') { $bad += 'the country needs two letters, for example DE' }; if (-not $S.Backup) { $bad += 'choose a folder for the backup' }
+            Read-Fields; $script:dirty = $false; $bad = @(); if (-not $S.Iso -or -not (Test-Path $S.Iso -PathType Leaf)) { $bad += 'choose the Windows image' }; if ($S.Country -notmatch '^[A-Z]{2}$') { $bad += 'the country needs two letters, for example DE' }; if (-not $S.Backup) { $bad += 'choose a folder for the backup' }
             if ($bad) { Set-Note (($bad | ForEach-Object { "- $_" }) -join "`n") '#7A2A2A' } else { Start-Job1 files @("$ps installer\prepare.ps1") }
         }
         'backup' { Start-Job1 backup @("$ps partition\backup.ps1 -Out `"$b`" -Adb `"$adb`"") }
@@ -120,17 +159,17 @@ function Start-Step {
         'kit' { if (Test-Path $S.Kit) { $S.Kit = "$work\kit_$(Get-Date -Format yyyyMMdd_HHmm)"; Save-Settings }; Start-Job1 kit @("`"$py`" -I build\kit.py --backup `"$b`" --country $($S.Country) --out `"$($S.Kit)`"") }
         'room' {
             if ($ui.Only.IsChecked) {
-                if (Confirm-It "This deletes Windows and everything in it: programs, files and settings. It cannot be brought back.`n`nRemove Windows?") { $S.Done = @($S.Done | Where-Object { $_ -notin 'room', 'win', 'keep' }); Save-Settings; Start-Job1 side @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Undo -Yes") }; return
+                if (Confirm-It "This deletes Windows and everything in it: programs, files and settings. It cannot be brought back.`n`nRemove Windows?") { Clear-Done room; Start-Job1 side @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Undo -Yes") }; return
             }
             $how = if ($ui.Keep.IsChecked) { "-WindowsGB $([int]$ui.Size.Value)" } else { '-RemoveAndroid' }
-            if (Confirm-It "This deletes ALL apps, photos and files on the phone, and a Windows that is on it now. They are not in the backup and cannot be brought back.`n`n$(if ($ui.Keep.IsChecked) { "$($ui.TxtW.Text), $($ui.TxtA.Text) (empty)" } else { 'Windows gets everything, Android is removed.' })`n`nErase now?") { Start-Job1 room @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Python `"$py`" $how -Yes"); if ($job) { $S.Done = @($S.Done | Where-Object { $_ -notin 'room', 'win', 'keep' }); Save-Settings; Show-Steps } }
+            if (Confirm-It "This deletes ALL apps, photos and files on the phone, and a Windows that is on it now. They are not in the backup and cannot be brought back.`n`n$(if ($ui.Keep.IsChecked) { "$($ui.TxtW.Text), $($ui.TxtA.Text) (empty)" } else { 'Windows gets everything, Android is removed.' })`n`nErase now?") { Start-Job1 room @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Python `"$py`" $how -Yes") }
         }
         'win' { if (Confirm-It "This formats the Windows partition of the phone. If there is a Windows on it already, everything in it is deleted.`n`nGo on?") { Start-Job1 win @("$ps `"$($S.Kit)\setup\install.ps1`" -Iso `"$($S.Iso)`" -Fastboot `"$fb`" -Yes") -Admin } }
         'keep' { Start-Job1 keep @("$ps `"$($S.Kit)\setup\make_permanent.ps1`" -Backup `"$b`" -Adb `"$adb`" -Fastboot `"$fb`"") }
     }
 }
 function Start-Side {
-    if ($steps[$cur].Id -eq 'files') { Start-Job1 side @("$ps installer\prepare.ps1 -Compiler") -Admin; return }
+    if ($tab -eq 'update' -or $steps[$cur].Id -eq 'files') { Start-Job1 side @("$ps installer\prepare.ps1 -Compiler") -Admin; return }
     if ($shared.Phone -ne 'fastboot') { Set-Note 'Hold Volume Up while the phone starts, or bring it to fastboot first (hold Volume Down).' '#7A4A12' } else {
         # the recovery starts with the kernel in boot_a: if Windows was made permanent, Android's start image has to go back there first
         $c = @("`"$(Get-Tool fastboot)`" reboot recovery"); if ($steps[$cur].Id -eq 'room') { $c = @("`"$(Get-Tool fastboot)`" flash boot_a `"$($S.Backup)\boot_a.img`"") + $c }; Start-Job1 side $c
@@ -142,21 +181,68 @@ function Use-Backup {
 }
 function Set-Backup([string]$f) { $script:before = $S.Backup; $S.Backup = $f; Save-Settings; $ui.Backup.Text = $f; Start-Job1 backup @("$ps partition\check_backup.ps1 -Backup `"$f`"") }
 
+# ---------------------------------------------------------------- tab "Update"
+$tab = 'install'; $dirty = $false; $phone = $null; $plan = @(); $repFile = "$work\phone.json"; $ukit = "$work\update\kit"
+function Get-Version([string]$file) { $m = if (Test-Path $file) { [regex]::Match([IO.File]::ReadAllText($file), '(?m)^## (\d+(?:\.\d+)+)') }; if ($m.Success) { [version]$m.Groups[1].Value } }
+function Test-Newer($a, $b) { $x = $null; $y = $null; if (-not [version]::TryParse("$a", [ref]$x)) { return $false }; if (-not [version]::TryParse("$b", [ref]$y)) { return $true }; $x -gt $y }
+# What the phone has against what this folder has. A phone that cannot tell yet gets everything; it leaves out by itself what it has already
+function Get-Plan {
+    $l = [IO.File]::ReadAllText("$repo\build\packages.json") | ConvertFrom-Json; $known = $phone -and $phone.format -eq 1; $script:boot = [bool]$phone -and $l.boot.version -gt [math]::Max(1, [int]"0$($phone.boot)")
+    foreach ($p in $l.packages) {
+        $c = if ($p.cat) { $p.cat } else { "$($p.name).cat" }; $h = if ($known) { "$($phone.drivers.($c.ToLower()))" } else { '' }
+        $st = if (-not $phone) { '' } elseif (-not $known) { 'not known' } elseif (-not $h) { 'missing' } elseif (Test-Newer $p.version $h) { 'update' } elseif (Test-Newer $h $p.version) { 'newer' } else { 'same' }
+        [pscustomobject]@{ Name = $p.name; What = $p.what; Have = $(if ($h) { $h } elseif ($phone) { '-' } else { '' }); New = $p.version; State = $st; Todo = $st -in 'not known', 'missing', 'update'; Color = $(if ($st -in 'missing', 'update') { '#FFC661' } elseif ($st -eq 'same') { '#8FD6A8' } else { '#AEB8C6' }) }
+    }
+}
+function Show-Update {
+    $here = Get-Version "$repo\CHANGES.md"; $net = Get-Version "$work\newest.md"; $script:plan = @(Get-Plan); $todo = @($plan | Where-Object Todo); $b = Test-Backup
+    $ui.Head.Text = 'Update the phone'; $ui.Text.Text = 'For a phone that has this Windows already. Brings new drivers, settings and features; Windows, your programs and your files stay. The phone restarts once.'
+    $ui.UpdHere.Text = "Version $here$(if ($net -and $net -gt $here) { ". Version $net is on GitHub" } elseif ($net) { ', the newest one' } else { '' })"; $ui.UpdGet.Visibility = $(if ($net -and $net -gt $here) { 'Visible' } else { 'Collapsed' })
+    $new = -not $phone.project -or (Test-Newer $here $phone.project)
+    $ui.UpdPhone.Text = $(if (-not $phone) { 'Not looked at yet. Connect it with Windows running, then press the button' } elseif ($phone.format -ne 1) { 'Has an older version that cannot tell what is installed' } else { "Version $(if ($phone.project) { $phone.project } else { 'older than 2027.1.2' }), $($todo.Count) of $($plan.Count) drivers need an update$(if ($boot) { ', and the start image' })" })
+    $ui.UpdBackT.Text = $(if ($b) { "$($b.Substring(0, 1).ToUpper())$($b.Substring(1))" } else { $S.Backup }); $ui.UpdList.ItemsSource = @($plan | Sort-Object { -not $_.Todo }, { $_.State -ne 'newer' })
+    foreach ($x in 'Files', 'Space', 'Have', 'Next') { $ui[$x].Visibility = 'Collapsed' }; $ui.Side.Visibility = $(if ($needCompiler) { 'Visible' } else { 'Collapsed' }); $ui.Side.Content = 'Install the compiler'; $ui.Side.IsEnabled = -not $job
+    $script:can = [bool]$phone -and -not $b -and ($todo.Count -or $new -or $boot); $ui.Go.Content = 'Update the phone'; $ui.Go.IsEnabled = -not $job -and $can; foreach ($x in 'UpdNet', 'UpdGet', 'UpdLook', 'UpdBack') { $ui[$x].IsEnabled = -not $job }
+    if ($phone -and -not $can -and -not $b) { Set-Note 'The phone is up to date.' '#1F4D36' } elseif ($phone -and $b) { Set-Note 'Choose the backup of this phone first. The update is built with its keys.' '#8A5A00' } else { Set-Note '' }; Show-Steps
+}
+function Start-Update {
+    if (-not $can) { return }; $todo = @($plan | Where-Object Todo | ForEach-Object Name); $q = Test-Parts
+    if ($q -and -not (Confirm-It "This PC does not have all parts for building drivers yet ($q). They are downloaded now, up to 2.8 GB, from Microsoft, LLVM, Git, Qualcomm's drivers and Dell. By downloading you accept the terms of the makers.`n`nDownload them?")) { return }
+    if ($shared.Phone -in 'fastboot', 'recovery') { Set-Note 'Start Windows on the phone first: the update is installed there.' '#7A4A12'; return }
+    New-Item -ItemType Directory -Force "$work\update" | Out-Null
+    $c = @("$ps installer\prepare.ps1"); if ($q) { $c += "`"$py`" -I build\get.py --yes", "$ps build\make_cert.ps1" }
+    $c += "if exist `"$ukit`" rmdir /s /q `"$ukit`"", "`"$py`" -I build\kit.py --backup `"$($S.Backup)`" --country $($S.Country) --out `"$ukit`" $(if (-not $boot) { '--no-boot ' })--update $($todo -join ' ')", "$ps installer\phone.ps1 -Send `"$ukit`" -Read `"$repFile`"", "rmdir /s /q `"$ukit`""
+    Start-Job1 u_update $c
+}
+function Complete-Update([string]$id, [bool]$ok, [string]$text) {
+    if ($id -in 'u_look', 'u_update') { $script:phone = if (Test-Path $repFile) { try { [IO.File]::ReadAllText($repFile) | ConvertFrom-Json } catch { $null } } }; $all = $ui.Log.Text
+    if ($id -eq 'u_get' -and $ok -and $all -match 'NEW VERSION READY') { [void][Windows.MessageBox]::Show($win, 'The new version is here. The window opens again now.', 'Poco F6'); Start-Process "$repo\Install.cmd" -ArgumentList '-Open update' -WindowStyle Hidden; $win.Close(); return }
+    Show-Page; if (-not $ok) { if ($needCompiler) { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, you accept Microsoft's licence with it), then try again." '#8A5A00' } else { $m = [regex]::Matches($all, '(?m)^STOP: (.+)$'); Set-Note $(if ($m.Count) { $m[$m.Count - 1].Groups[1].Value.Trim() } else { 'That did not work. The last lines below say why. You can try again.' }) '#7A2A2A' } }
+    elseif ($id -eq 'u_update') { Set-Note 'Updated. The phone has checked itself, everything is right.' '#1F4D36' }
+    elseif ($id -eq 'u_net') { $n = Get-Version "$work\newest.md"; if ($n -gt (Get-Version "$repo\CHANGES.md")) { Set-Note "Version $n is there. What is new stands below; `"Get the new version`" brings it into this folder." '#8A5A00' } else { Set-Note 'You have the newest version.' '#1F4D36' } }
+}
+function Set-Tab([string]$t) { $script:tab = $t; $ui.Log.Clear(); Show-Page }
+
 # Where is the phone? Asked in the background every two seconds, but never while a step is running
-$shared = [hashtable]::Synchronized(@{ Tools = $S.Tools; Phone = ''; Pause = $false; Stop = $false })
+$shared = [hashtable]::Synchronized(@{ Tools = $S.Tools; Phone = ''; Serial = ''; Pause = $false; Stop = $false })
 $rs = [runspacefactory]::CreateRunspace(); $rs.Open(); $rs.SessionStateProxy.SetVariable('h', $shared); $bg = [powershell]::Create(); $bg.Runspace = $rs
-[void]$bg.AddScript({ while (-not $h.Stop) { if (-not $h.Pause -and $h.Tools) { $r = 'none'; foreach ($q in @('fastboot', 'devices'), @('adb', 'devices')) { foreach ($e in '.exe', '.cmd') { $f = "$($h.Tools)\$($q[0])$e"; if (Test-Path $f) { $o = (cmd.exe /c "`"$f`" $($q[1]) 2>&1") -join "`n"; if ($q[0] -eq 'fastboot' -and $o -match '\sfastboot') { $r = 'fastboot' } elseif ($o -match '\s(recovery|sideload|unauthorized|device)\s*$') { $r = $Matches[1] }; break } }; if ($r -ne 'none') { break } }; $h.Phone = $r }; Start-Sleep 2 } }); [void]$bg.BeginInvoke()
-$names = @{ none = 'not found'; fastboot = 'in fastboot'; recovery = 'in the recovery'; device = 'running Android'; unauthorized = 'please allow this PC on the phone'; sideload = 'in a recovery without access for the PC'; '' = 'looking ...' }
+[void]$bg.AddScript({ $turn = 0; while (-not $h.Stop) { if (-not $h.Pause -and $h.Tools) { $r = 'none'; $n = ''; foreach ($q in @('fastboot', 'devices'), @('adb', 'devices')) { foreach ($e in '.exe', '.cmd') { $f = "$($h.Tools)\$($q[0])$e"; if (Test-Path $f) { $o = (cmd.exe /c "`"$f`" $($q[1]) 2>&1") -join "`n"; if ($q[0] -eq 'fastboot' -and $o -match '(?m)^(\S+)\s+fastboot') { $n = $Matches[1]; $r = 'fastboot' } elseif ($o -match '(?m)^(\S+)\s+(recovery|sideload|unauthorized|device)\s*$') { $n = $Matches[1]; $r = $Matches[2] }; break } }; if ($r -ne 'none') { break } }; if ($r -eq 'none' -and ($h.Phone -ne 'windows' -or $turn++ % 3 -eq 0)) { if (Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'USB\\VID[_]1209&PID[_]000%' AND Present = TRUE" -ErrorAction SilentlyContinue) { $r = 'windows' } } elseif ($r -eq 'none') { $r = 'windows' }; $h.Serial = $n; $h.Phone = $r }; Start-Sleep 2 } }); [void]$bg.BeginInvoke()
+$names = @{ none = 'not found'; windows = 'running Windows'; fastboot = 'in fastboot'; recovery = 'in the recovery'; device = 'running Android'; unauthorized = 'please allow this PC on the phone'; sideload = 'in a recovery without access for the PC'; '' = 'looking ...' }
 
 foreach ($k in 'Backup', 'Iso', 'Country') { $ui[$k].Text = $S[$k] }
 foreach ($k in 'Backup') { $ui["${k}B"].Tag = $k; $ui["${k}B"].Add_Click({ $d = New-Object Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $ui[$this.Tag].Text = $d.SelectedPath } }) }
+foreach ($k in 'Backup', 'Iso', 'Country') { $ui[$k].Add_TextChanged({ if ($job -or $tab -ne 'install' -or $steps[$cur].Id -ne 'files') { return }; $d = $false; foreach ($n in 'Backup', 'Iso', 'Country') { if ($ui[$n].Text.Trim().Trim('"') -ne $S[$n]) { $d = $true } }; if ($d -ne $dirty) { $script:dirty = $d; Show-Page } }) }      # changed, but not prepared with it: nothing further opens
 $ui.IsoB.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Filter = 'Windows image|*.iso'; if ($d.ShowDialog()) { $ui.Iso.Text = $d.FileName } })
-$ui.Go.Add_Click({ Start-Step }); $ui.Side.Add_Click({ Start-Side }); $ui.Have.Add_Click({ Use-Backup }); $ui.Only.Add_Checked({ Show-Space }); $ui.Next.Add_Click({ $script:cur++; Show-Page }); $ui.Size.Add_ValueChanged({ Show-Space }); $ui.Keep.Add_Checked({ Show-Space }); $ui.Drop.Add_Checked({ Show-Space })
+$ui.TabI.Add_Click({ Set-Tab 'install' }); $ui.TabU.Add_Click({ Set-Tab 'update' }); $ui.UpdNet.Add_Click({ Start-Job1 u_net @("$ps installer\version.ps1 -Check") }); $ui.UpdGet.Add_Click({ Start-Job1 u_get @("$ps installer\version.ps1 -Get") })
+$ui.UpdLook.Add_Click({ Start-Job1 u_look @("$ps installer\phone.ps1 -Read `"$repFile`"") }); $ui.UpdBack.Add_Click({ Use-Backup })
+$ui.Go.Add_Click({ Start-Step }); $ui.Side.Add_Click({ Start-Side }); $ui.Have.Add_Click({ Use-Backup }); $ui.Only.Add_Checked({ Show-Space }); $ui.Next.Add_Click({ Update-Results; if (Test-Done $cur) { $script:cur++ }; Show-Page }); $ui.Size.Add_ValueChanged({ Show-Space }); $ui.Keep.Add_Checked({ Show-Space }); $ui.Drop.Add_Checked({ Show-Space })
 $timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(300); $timer.Add_Tick({ $ui.Phone.Text = $(if ($job) { 'busy with this step' } else { $names["$($shared.Phone)"] }); if ($job) { $gone = try { $job.HasExited } catch { $false }; Read-Output; if ($job -and $gone) { $script:quiet++; if ($quiet -gt 5) { [IO.File]::AppendAllText($out, "The step ended without a result.`r`nEXIT=1`r`n") } } else { $script:quiet = 0 } } })
 $win.Add_Closing({ if ($job -and -not (Confirm-It "A step is still running. Closing the window does not stop it.`n`nClose anyway?")) { $_.Cancel = $true } })
-while ($cur -lt $steps.Count - 1 -and $S.Done -contains $steps[$cur].Id) { $cur++ }; Show-Page
+# settings of a window from before 2027.1.2 do not know which backup was checked and which kit is on the phone
+if ($S.Done -contains 'backup' -and -not $S.Checked) { $S.Checked = $S.Backup }; if ($S.Done -contains 'win' -and -not $S.WinKit) { $S.WinKit = $S.Kit }
+Update-Results; while ($cur -lt $steps.Count - 1 -and (Test-Done $cur)) { $cur++ }; $tab = $Open; if ($Report) { $phone = [IO.File]::ReadAllText($Report) | ConvertFrom-Json }; Show-Page
 if ($Pictures) {
     $win.WindowStartupLocation = 'Manual'; $win.Left = -3000; $win.ShowInTaskbar = $false; $win.Show(); $q = { param($n) $win.UpdateLayout(); $r = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$win.ActualWidth, [int]$win.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32); $r.Render($win); $e = New-Object Windows.Media.Imaging.PngBitmapEncoder; $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($r)); $f = [IO.File]::Create("$Pictures\$n.png"); $e.Save($f); $f.Close() }
-    for ($i = 0; $i -lt $steps.Count; $i++) { $script:cur = $i; Show-Page; & $q "page$($i + 1)"; if ($steps[$i].Id -eq 'room') { $ui.Drop.IsChecked = $true; Show-Space; & $q 'page5b' } }; $win.Close()
+    if ($Open -eq 'update') { & $q 'update'; $win.Close() } else { for ($i = 0; $i -lt $steps.Count; $i++) { $script:cur = $i; Show-Page; & $q "page$($i + 1)"; if ($steps[$i].Id -eq 'room') { $ui.Drop.IsChecked = $true; Show-Space; & $q 'page5b' } }; $win.Close() }
 } else { $timer.Start(); [void]$win.ShowDialog() }
 $shared.Stop = $true; $timer.Stop()

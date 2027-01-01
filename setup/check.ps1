@@ -6,10 +6,13 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 
 $k = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; "Windows $($k.DisplayVersion), build $($k.CurrentBuild).$($k.UBR)"
 # 1. driver packages: the version of this kit, or a newer one
-$want = ([IO.File]::ReadAllText("$PSScriptRoot\packages.json") | ConvertFrom-Json).packages; $have = @{}
+#    What counts is the version a device uses; packages that no device names (settings, the file filter) count by what is in Windows' driver store
+$want = ([IO.File]::ReadAllText("$PSScriptRoot\packages.json") | ConvertFrom-Json).packages; $have = @{}; $store = @{}
+$used = @{}; foreach ($c in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class') { foreach ($d in Get-ChildItem $c.PSPath -ErrorAction SilentlyContinue) { $p = $d.GetValue('InfPath'); if ($p -match '^oem\d+\.inf$') { $used[$p.ToLower()] = $true } } }
 foreach ($f in Get-ChildItem "$env:SystemRoot\INF" -Filter 'oem*.inf') {
     $t = [IO.File]::ReadAllText($f.FullName); $v = [regex]::Match($t, '(?im)^\s*DriverVer\s*=\s*[\d/]+\s*,\s*([\d.]+)').Groups[1].Value; $c = [regex]::Match($t, '(?im)^\s*CatalogFile(?:\.\w+)?\s*=\s*"?([\w.\-]+)').Groups[1].Value.ToLower()
-    if ($v -and $c -and (-not $have[$c] -or [version]$v -gt [version]$have[$c])) { $have[$c] = $v } }
+    if (-not $v -or -not $c) { continue }; foreach ($h in @($store) + $(if ($used[$f.Name.ToLower()]) { $have })) { if ($null -ne $h -and (-not $h[$c] -or [version]$v -gt [version]$h[$c])) { $h[$c] = $v } } }
+foreach ($c in @($store.Keys)) { if (-not $have[$c]) { $have[$c] = $store[$c] } }
 $miss = foreach ($p in $want) {
     $i = @(Get-ChildItem "$kit\drivers\$($p.name)" -Filter *.inf -ErrorAction SilentlyContinue)[0]; if (-not $i) { continue }
     $c = [regex]::Match([IO.File]::ReadAllText($i.FullName), '(?im)^\s*CatalogFile(?:\.\w+)?\s*=\s*"?([\w.\-]+)').Groups[1].Value.ToLower()

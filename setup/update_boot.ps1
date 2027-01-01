@@ -1,7 +1,8 @@
 # Runs on the phone, in Windows, as administrator: writes a newer boot.img into boot_a (only after make_permanent.ps1 was done once) and reads it back.
 #   update_boot.ps1 -Image <boot.img> -Sha256 <checksum shown when it was built>        -Check   only looks, writes nothing
+#   -Was <checksum>   write only if boot_a holds this image now (the one of the kit before): somebody who starts Android by himself keeps Android's. Ends with 3 if not
 # The rest of the partition stays as it is, and so does the slot's mark "successful".
-param([Parameter(Mandatory)][string]$Image, [Parameter(Mandatory)][string]$Sha256, [switch]$Check)
+param([Parameter(Mandatory)][string]$Image, [Parameter(Mandatory)][string]$Sha256, [string]$Was, [switch]$Check)
 $ErrorActionPreference = 'Stop'; $SIZE = 100663296; $img = [IO.File]::ReadAllBytes($Image)
 if ((Get-FileHash $Image).Hash -ne $Sha256) { 'STOP: this is not the image with that checksum'; exit 1 }
 if ($img.Length % 4096 -or $img.Length -gt 50MB -or [Text.Encoding]::ASCII.GetString($img, 0, 8) -ne 'ANDROID!') { 'STOP: this is not a boot image'; exit 1 }
@@ -18,6 +19,11 @@ function Get-Sum([int]$from, [int]$count) { [BitConverter]::ToString($sha.Comput
 try {
     Read-Part; if ([Text.Encoding]::ASCII.GetString($b, 0, 8) -ne 'ANDROID!') { 'STOP: boot_a does not hold a boot image'; exit 1 }
     if ((Get-Sum 0 $img.Length) -eq $Sha256) { 'This image is in boot_a already.'; exit 0 }; if ($Check) { "boot_a found on disk $($hit.Disk), it holds another image. Nothing was written."; exit 0 }
+    if ($Was) {
+        # how long the image in boot_a is, from its own head (version 4): kernel, ramdisk and signature, each in whole pages of 4096 bytes
+        $n = 4096; foreach ($o in 8, 12, 1580) { $n += [int][math]::Ceiling([BitConverter]::ToUInt32($b, $o) / 4096) * 4096 }
+        if ([BitConverter]::ToUInt32($b, 40) -ne 4 -or $n -gt $SIZE -or (Get-Sum 0 $n) -ne $Was) { 'boot_a holds another start image than the kit before. It is left as it is, nothing was written.'; exit 3 }
+    }
     $rest = Get-Sum $img.Length ($SIZE - $img.Length); $f.Position = $hit.At; $f.Write($img, 0, $img.Length); $f.Flush($true); Read-Part
     if ((Get-Sum 0 $img.Length) -eq $Sha256 -and (Get-Sum $img.Length ($SIZE - $img.Length)) -eq $rest) { 'WRITTEN and read back: right. It counts from the next restart on.' } else { 'STOP: it reads back wrong. Do NOT restart; run this again'; exit 1 }
 } finally { $f.Close() }

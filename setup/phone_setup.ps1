@@ -48,4 +48,5 @@ if ($stage -le 3) {
 }
 Start-Sleep 60      # Wi-Fi, sound and sensors come up after the sign-in
 foreach ($l in powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\check.ps1") { Say "  $l" }
+$p = [IO.File]::ReadAllText("$PSScriptRoot\packages.json") | ConvertFrom-Json; Set-ItemProperty $key Project "$($p.project)" -Type String; Set-State Boot $p.boot.version      # the PC's "Update" tab asks for both
 Say 'finished'; Set-State Tries 0; Unregister-ScheduledTask $task, $window -Confirm:$false; Write-VolumeCache $env:SystemDrive[0]

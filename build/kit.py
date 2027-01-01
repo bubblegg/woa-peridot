@@ -1,12 +1,14 @@
 r"""Builds the complete kit for one phone: boot image, signed drivers, setup scripts.
 
   python -I build\kit.py --backup <folder> --country <XX> --out <new folder> [--board <file>] [--boot <boot.img>] [--no-boot] [--only <package> ...]
+  python -I build\kit.py ... --update [<package> ...] [--no-boot]      a small kit for a phone that has this Windows already (installer window, tab "Update")
 
   --backup   what partition\backup.ps1 saved from YOUR phone. Firmware, calibration, keys and the Wi-Fi address come from there
   --country  two letters of the country the phone is used in (US, DE, IN ...): decides which Wi-Fi channels are allowed
   --board    Wi-Fi board file of phones that are not the global model (default bd_n16tgl.elf)
   --boot     take a boot image that is already built instead of building it      --no-boot   leave it out
   --only     only these packages, without the rest of the kit (for people who change a driver)
+  --update   only these packages (none: only settings and programs), but with the setup scripts. setup\update.ps1 installs it
 
 The kit holds files of Qualcomm, Xiaomi and Microsoft and your phone's own keys and addresses. It is for YOUR phone: never publish it, never give it away.
 """
@@ -17,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import toolchain as T
 import drivers as DRV
 import f6delta
+import sources
 
 R, X = T.REPO, os.path.join(T.WORK, 'x')
 Q7, Q8, GPU = os.path.join(X, '7280'), os.path.join(X, '8380'), os.path.join(X, 'gpu')
@@ -123,7 +126,7 @@ class Kit:
 def file_transfer(out):
     # the program that shows the phone's files on a PC (apps\f6files): plain .NET, for the compiler that every Windows has
     csc = os.path.join(os.environ['SystemRoot'], r'Microsoft.NET\Framework64\v4.0.30319\csc.exe'); src = os.path.join(R, 'apps', 'f6files')
-    r = subprocess.run([csc, '/nologo', '/warn:4', '/optimize+', '/target:winexe', '/platform:anycpu', '/out:' + out] + [os.path.join(src, f) for f in ('Mtp.cs', 'Usb.cs', 'Program.cs')], capture_output=True, text=True, errors='replace')
+    r = subprocess.run([csc, '/nologo', '/warn:4', '/optimize+', '/target:winexe', '/platform:anycpu', '/out:' + out] + [os.path.join(src, f) for f in ('Mtp.cs', 'Usb.cs', 'PhoneInfo.cs', 'Program.cs')], capture_output=True, text=True, errors='replace')
     if r.returncode: raise SystemExit('f6files: ' + r.stdout[-1500:])
 
 
@@ -148,13 +151,13 @@ def sign(kit, names):
     ours = [n for n in names if n not in OFFICIAL]        # the official ones keep Qualcomm's signature
     with ThreadPoolExecutor(6) as ex: bad = [f'{n}\n{t}' for n, t in ex.map(catalog, ours) if t]
     if bad: raise SystemExit('Inf2Cat failed: ' + '\n'.join(bad))
-    tool([c for n in ours for c in glob.glob(os.path.join(kit.drv, n, '*.cat'))])
+    if ours: tool([c for n in ours for c in glob.glob(os.path.join(kit.drv, n, '*.cat'))])
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for n in ('backup', 'country', 'out'): p.add_argument('--' + n, required=True)
-    p.add_argument('--board', default='bd_n16tgl.elf'); p.add_argument('--boot'); p.add_argument('--no-boot', action='store_true'); p.add_argument('--only', nargs='+'); a = p.parse_args()
+    p.add_argument('--board', default='bd_n16tgl.elf'); p.add_argument('--boot'); p.add_argument('--no-boot', action='store_true'); p.add_argument('--only', nargs='+'); p.add_argument('--update', nargs='*'); a = p.parse_args(); sources.check()
     out = os.path.abspath(a.out); a.backup = os.path.abspath(a.backup); t0 = time.time(); say = lambda m: print(f'[{int(time.time() - t0):4} s] {m}', flush=True)
     if not re.fullmatch('[A-Z]{2}', a.country): sys.exit('--country: two capital letters, for example DE')
     if os.path.exists(out) and os.listdir(out): sys.exit(f'{out} is not empty; give a new folder')
@@ -163,7 +166,7 @@ def main():
     miss += [f'official package {n} (build\\get.py)' for n, q in OFFICIAL.items() if not os.path.isdir(os.path.join(q, n))]
     if not os.path.exists(os.path.join(T.WORK, 'signing', 'thumbprint.txt')): miss.append('your certificate (build\\make_cert.ps1)')
     if miss: sys.exit('Still missing:\n  ' + '\n  '.join(miss))
-    names = a.only or list(PKG); wrong = [n for n in names if n not in PKG]
+    names = a.update if a.update is not None else a.only or list(PKG); wrong = [n for n in names if n not in PKG]
     if wrong: sys.exit('unknown package: ' + ', '.join(wrong))
 
     say('taking firmware, calibration and keys out of the backup'); owner = os.path.join(T.WORK, 'owner'); shutil.rmtree(owner, ignore_errors=True); print(py(os.path.join(R, 'owner', 'owner_files.py'), a.backup, owner, '--board', a.board).strip())
@@ -173,14 +176,17 @@ def main():
     if 'f6vid' in names: jobs.append(lambda: lib('encoders.ps1', 'mft'))
     with ThreadPoolExecutor(3) as ex: kit.built = [f.result() for f in [ex.submit(j) for j in jobs]][0]
     say('putting the packages together'); [kit.package(n) for n in names]
-    if subprocess.run([sys.executable, '-I', os.path.join(HERE, 'inf_check.py')] + [os.path.join(kit.drv, n) for n in names if n not in OFFICIAL]).returncode: sys.exit('a settings file is wrong')
+    if names and subprocess.run([sys.executable, '-I', os.path.join(HERE, 'inf_check.py')] + [os.path.join(kit.drv, n) for n in names if n not in OFFICIAL]).returncode: sys.exit('a settings file is wrong')
     say('signing'); sign(kit, names)
     if not a.only:
         if a.boot: shutil.copyfile(a.boot, os.path.join(out, 'boot.img'))
         elif not a.no_boot: say('building the boot image, this takes a few minutes'); ps(os.path.join(R, 'uefi', 'build_uefi.ps1'), '-Out', os.path.join(out, 'boot.img'), '-Python', sys.executable, '-Sdk', T.SDK, '-Llvm', T.LLVM)
         if not a.no_boot: print(py(os.path.join(R, 'uefi', 'check_uefi_img.py'), os.path.join(out, 'boot.img'), os.path.join(a.backup, 'boot_a.img')).strip().splitlines()[-1])
-        st = os.path.join(out, 'setup'); shutil.copytree(os.path.join(R, 'setup'), st); shutil.copyfile(os.path.join(HERE, 'packages.json'), st + r'\packages.json'); shutil.copyfile(os.path.join(T.WORK, 'signing', 'f6_test.cer'), st + r'\f6_test.cer')
+        st = os.path.join(out, 'setup'); shutil.copytree(os.path.join(R, 'setup'), st); wr(st + r'\packages.json', json.dumps(dict(json.load(open(os.path.join(HERE, 'packages.json'), encoding='utf-8')), project=sources.project()), indent=1).encode()); shutil.copyfile(os.path.join(T.WORK, 'signing', 'f6_test.cer'), st + r'\f6_test.cer')
         shutil.copytree(os.path.join(owner, 'sensor_files'), st + r'\sensor_files'); file_transfer(st + r'\f6files.exe')
+        if a.update is not None:      # what UPDATE.cmd on the phone needs to know about a driver is its version; a wrong one would never be installed
+            for n in names:
+                if cat_names(os.path.join(kit.drv, n)) != {PKG[n].get('cat', n + '.cat').lower()}: raise SystemExit(f'{n}: packages.json has the wrong catalog name')
         files = {os.path.relpath(os.path.join(d, f), out): hashlib.sha256(rd(os.path.join(d, f))).hexdigest() for d, _, fs in os.walk(out) for f in fs}; json.dump(files, open(st + r'\checksums.json', 'w'), indent=0)
     if os.path.isdir(final): os.rmdir(final)
     os.rename(out, final); say(f'kit ready: {final}, {len(names)} driver packages'); print('It holds your phone\'s own keys and addresses: never publish it or give it away.')

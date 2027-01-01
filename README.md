@@ -45,6 +45,8 @@ The full table and what was tested: [docs/STATUS.md](docs/STATUS.md).
 The window leads through seven steps: it fetches its tools and the official drivers, backs your phone up, takes the firmware out of that backup, builds your
 kit, lets you **choose how much space Windows gets** (or remove Android), and installs Windows. It asks before it deletes anything.
 
+Already installed? The tab **Update** shows what your phone has, looks for a newer version here, and brings only what changed. Windows, programs and files stay.
+
 Everything can be done by hand too: [INSTALL](docs/INSTALL.md) and [BUILD](docs/BUILD.md) describe the same steps with their commands.
 
 ## What is in here

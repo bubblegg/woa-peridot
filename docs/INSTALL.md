@@ -11,7 +11,7 @@
 [platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb`, `fastboot`), a custom recovery for peridot, and a
 **Windows 11 ARM64 image, version 26H2 (build 26300 or newer)**. Older versions do not work with the graphics driver.
 
-**The easy way is `Install.cmd`**, a window that does all of this. The steps below are the same by hand.
+**The easy way is `Install.cmd`**, a window that does all of this. A step opens only when everything before it is really done. The steps below are the same by hand.
 
 `installer\prepare.ps1` puts `adb` and `fastboot` into `work\platform-tools`. Put that folder into your PATH, or name the programs with `-Adb` and `-Fastboot`.
 
@@ -107,8 +107,17 @@ Connect the phone to a PC with a USB cable. The phone asks **Show your files to 
 Only the first step was used here. The undo step was tested on files, not on a phone. If it does not help, Xiaomi's official fastboot package for exactly your
 version restores everything. Do not let its tool lock the bootloader (`clean all`, not `clean all and lock`).
 
-## Updates of this project
-Build a new kit. Copy its `drivers` and `setup` folders over `C:\f6woa` and install the packages that changed with
-`pnputil /add-driver <inf> /install`. Run `setup\file_transfer.ps1` as administrator too: it puts the new file transfer program in place,
-and that one and the driver `f6pmgl` belong together. Then restart. **Exception:** never do that with the graphics driver while Windows runs normally, the phone can hang; there
-is no convenient way for it yet. A new `boot.img` is written with `setup\update_boot.ps1`, in Windows on the phone.
+## Updates
+Windows, your programs and your files stay. Open `Install.cmd` and choose the tab **Update**:
+
+1. **Look on GitHub** asks for a newer version and shows what is new. *Get the new version* brings it into this folder; your backup, certificate and parts stay.
+   (In a clone made with git it runs `git pull`.)
+2. Connect the phone with Windows running, tap **Show files** on it, and press **Look at the phone**. The list shows every driver: what the phone has, what this
+   version has, and what needs an update. A phone with a version before 2027.1.2 cannot tell yet; it gets everything and leaves out by itself what it has.
+3. Choose the backup of this phone if it is not set. The drivers are built with its keys.
+4. **Update the phone** builds only what is needed and sends it. On the phone tap **Install now** and then **Yes**. (Versions before 2027.1.2 do not ask: open
+   `Downloads`, `F6_update_...` and start `UPDATE`.) The phone restarts once, checks itself for about two minutes, and the window shows the result
+   after you have tapped **Show files** once more.
+
+New drivers are only registered and run from that restart on, the running ones are never stopped. Nothing is replaced by something older. A new start image is
+written only when the version brings one, and only over the one of the kit before. What happened is in `C:\f6woa\update.log`.

@@ -67,6 +67,9 @@ Made and tested with the firmware **`OS2.0.109.0.VNPEUXM`** (HyperOS 2, Android 
 - Storage: the numbers come from your phone's own partition table. Only the 512 GB model was tried.
 
 ## Changing something
+- **Every change of a driver or of the start image needs a new version**, otherwise no phone gets it in an update. `python -I build\sources.py --set` finds what
+  changed and raises the numbers; the kit is not built before. Describe the change in [`CHANGES.md`](../CHANGES.md) under a new version of the project.
+- A small kit for a phone that has this Windows: `python -I build\kit.py --update f6snd f6sns --no-boot --backup ... --country ... --out ...`
 - One driver: `python -I build\kit.py --only f6snd --backup ... --country ... --out ...` builds just that package.
 - Versions and the order of installation: [`build/packages.json`](../build/packages.json).
 - A patch for an official settings file: `python -I build\f6delta.py make <original> <changed> <patch>`.

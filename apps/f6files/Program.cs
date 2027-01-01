@@ -2,6 +2,7 @@
 // without using the processor, and asks on the screen every time a cable goes in. Without a "Yes" the PC sees an empty phone. It has the rights of the signed-in user, not more.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -16,15 +17,15 @@ namespace F6Files
     sealed class Question : Form
     {
         readonly Action<bool> answer;
-        public Question(Action<bool> a)
+        public Question(string title, string text, string yes, string no, Action<bool> a)
         {
             answer = a; Text = "Files over USB"; FormBorderStyle = FormBorderStyle.None; TopMost = true; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; BackColor = Color.FromArgb(32, 34, 40); ForeColor = Color.White;
             Font = new Font("Segoe UI", 11); AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Padding = new Padding(1);
             int u = Font.Height; TableLayoutPanel t = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Padding = new Padding(u), Dock = DockStyle.Fill };
             int width = Math.Min(20 * u, Screen.PrimaryScreen.WorkingArea.Width - 4 * u);
-            Label h = new Label { Text = "Show your files to the PC?", Font = new Font("Segoe UI Semibold", 14), AutoSize = true, MaximumSize = new Size(width, 0), Margin = new Padding(0, 0, 0, u / 2) }; t.Controls.Add(h, 0, 0); t.SetColumnSpan(h, 2);
-            Label l = new Label { Text = "The PC on the USB cable can then see, copy, change and delete the files on this phone, until you pull the cable.", ForeColor = Color.FromArgb(200, 204, 212), AutoSize = true, MaximumSize = new Size(width, 0), Margin = new Padding(0, 0, 0, u) }; t.Controls.Add(l, 0, 1); t.SetColumnSpan(l, 2);
-            t.Controls.Add(Make("Show files", Color.FromArgb(47, 111, 237), true, u), 0, 2); t.Controls.Add(Make("Not now", Color.FromArgb(58, 62, 72), false, u), 1, 2); Controls.Add(t);
+            Label h = new Label { Text = title, Font = new Font("Segoe UI Semibold", 14), AutoSize = true, MaximumSize = new Size(width, 0), Margin = new Padding(0, 0, 0, u / 2) }; t.Controls.Add(h, 0, 0); t.SetColumnSpan(h, 2);
+            Label l = new Label { Text = text, ForeColor = Color.FromArgb(200, 204, 212), AutoSize = true, MaximumSize = new Size(width, 0), Margin = new Padding(0, 0, 0, u) }; t.Controls.Add(l, 0, 1); t.SetColumnSpan(l, 2);
+            t.Controls.Add(Make(yes, Color.FromArgb(47, 111, 237), true, u), 0, 2); t.Controls.Add(Make(no, Color.FromArgb(58, 62, 72), false, u), 1, 2); Controls.Add(t);
         }
         Button Make(string text, Color c, bool yes, int u)
         {
@@ -36,7 +37,7 @@ namespace F6Files
 
     sealed class App : ApplicationContext
     {
-        readonly NotifyIcon tray; readonly ToolStripMenuItem share; readonly Question question; readonly Server server; readonly AutoResetEvent change = new AutoResetEvent(false); readonly Watcher watcher; volatile UsbLink link; volatile bool asleep; bool connected;
+        readonly NotifyIcon tray; readonly ToolStripMenuItem share; readonly Question question, update; readonly System.Windows.Forms.Timer report = new System.Windows.Forms.Timer { Interval = 4000 }; string package; readonly Server server; readonly AutoResetEvent change = new AutoResetEvent(false); readonly Watcher watcher; volatile UsbLink link; volatile bool asleep; bool connected;
         static readonly object LogGate = new object(); static string logFile;
 
         sealed class Relay : ILink                                                       // the server lives longer than one connection
@@ -73,18 +74,22 @@ namespace F6Files
 
         public App()
         {
-            question = new Question(yes => { if (yes && connected) server.Allowed = true; Update(); }); IntPtr h = question.Handle;
+            question = new Question("Show your files to the PC?", "The PC on the USB cable can then see, copy, change and delete the files on this phone, until you pull the cable.", "Show files", "Not now", yes => { if (yes && connected) server.Allowed = true; Update(); }); IntPtr h = question.Handle;
+            // the installer window on the PC puts an update into Downloads\F6_update_..., UPDATE.cmd as the last file. Windows still asks for permission before anything is installed
+            update = new Question("Install the update?", "The PC has sent newer drivers and settings for this phone. Your programs and files stay. Windows asks for your permission next, and the phone restarts once.", "Install now", "Later", yes => { if (yes) try { System.Diagnostics.Process.Start(package); } catch (Win32Exception) { } }); h = update.Handle;
+            report.Tick += (o, e) => PhoneInfo.Write();
             share = new ToolStripMenuItem("Show files to the PC") { Enabled = false }; share.Click += (o, e) => { question.Hide(); server.Allowed = !server.Allowed; Update(); };
             ContextMenuStrip menu = new ContextMenuStrip(); menu.Items.Add(share); tray = new NotifyIcon { Icon = Draw(), ContextMenuStrip = menu, Text = "Files over USB: no PC", Visible = false };
             server = new Server(relay, Stores()) { DeviceName = "Poco F6", Log = Log, Battery = () => (int)Math.Round(100 * SystemInformation.PowerStatus.BatteryLifePercent) };
             if (File.Exists(Path.Combine(Path.GetDirectoryName(logFile), "trace"))) server.Trace = Log;       // an empty file with this name switches it on
+            server.Received = p => { if (System.Text.RegularExpressions.Regex.IsMatch(p, @"\\F6_update[^\\]*\\UPDATE\.cmd$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) Later(() => { package = p; update.Pop(); }); };
             server.SessionOpened = () => Later(() => { connected = true; Update(); if (!server.Allowed) question.Pop(); });
             watcher = new Watcher(() => change.Set(), Power); new Thread(Work) { IsBackground = true, Name = "work" }.Start();
         }
         void Later(Action a) { try { question.BeginInvoke(a); } catch (InvalidOperationException) { } }
         // While the files are shown the phone does not fall asleep by itself: asleep it answers so slowly that the PC's Explorer hangs. The button and "Not now" work as always
         [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
-        void Update() { SetThreadExecutionState(connected && server.Allowed ? 0x80000001u : 0x80000000u); tray.Visible = connected; share.Enabled = connected; share.Checked = server.Allowed; tray.Text = server.Allowed ? "Files over USB: the PC sees your files" : "Files over USB: the PC sees nothing"; }
+        void Update() { if (server.Allowed) PhoneInfo.Write(); report.Enabled = server.Allowed; SetThreadExecutionState(connected && server.Allowed ? 0x80000001u : 0x80000000u); tray.Visible = connected; share.Enabled = connected; share.Checked = server.Allowed; tray.Text = server.Allowed ? "Files over USB: the PC sees your files" : "Files over USB: the PC sees nothing"; }
 
         // The phone goes to sleep (4, not when only the screen goes off; all programs stand still right after this message): pull the cable while there is still time. The PC then sees a pulled cable
         // instead of a phone that never answers. Back when the screen is on again, not at the short moments in which Windows looks after itself during the sleep (18, and 7 as well)
