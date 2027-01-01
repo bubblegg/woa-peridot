@@ -32,7 +32,10 @@ jobs:
           git tag -f installer
           git push -f origin refs/tags/installer
           if gh release view installer > /dev/null 2>&1; then
-            gh release upload installer F6-Windows-Installer.zip --clobber
+            # the old file is taken away before the new one goes up: an upload that fails once must not leave the page without a download
+            ok=
+            for i in 1 2 3 4 5 6; do if gh release upload installer F6-Windows-Installer.zip --clobber; then ok=1; break; fi; echo "upload $i failed"; sleep $((i * 10)); done
+            [ -n "$ok" ]
             gh release edit installer --title 'Windows installer for the Poco F6' --notes-file notes.md --latest
           else
             gh release create installer F6-Windows-Installer.zip --verify-tag --title 'Windows installer for the Poco F6' --notes-file notes.md --latest
