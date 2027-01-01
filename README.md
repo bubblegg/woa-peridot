@@ -6,7 +6,7 @@ A full Windows 11 on ARM for the Xiaomi Poco F6 (peridot, Snapdragon 8s Gen 3), 
 
 <p align="center">
   <a href="https://github.com/bubblegg/woa-peridot/releases/latest/download/F6-Windows-Installer.zip"><img src="https://img.shields.io/badge/Download%20the%20installer-2F6FED?style=for-the-badge" alt="Download the installer" height="44"></a><br>
-  <a href="https://github.com/bubblegg/woa-peridot/releases/latest">What is new</a> &nbsp;·&nbsp; <a href="#easy-install">Easy install</a> &nbsp;·&nbsp; <a href="#update">Update</a> &nbsp;·&nbsp; <a href="#what-works-and-what-does-not">What works</a>
+  <a href="CHANGES.md">What is new</a> &nbsp;·&nbsp; <a href="#easy-install">Easy install</a> &nbsp;·&nbsp; <a href="#update">Update</a> &nbsp;·&nbsp; <a href="#what-works-and-what-does-not">What works</a>
 </p>
 
 > [!WARNING]
@@ -43,8 +43,8 @@ A step opens only when everything before it is really done, and the window asks 
 [INSTALL](docs/INSTALL.md) has every step with its commands, help for problems, and the way back to Android.
 
 ## Update
-Windows is on the phone already? Open `Install.cmd` and choose the tab **Update**. It shows what your phone has, looks for a newer version here, and brings only what
-changed. Windows, your programs and your files stay, and the phone restarts once. Your installer has no such tab? [Do this once](docs/INSTALL.md#updates).
+Windows is on the phone already? Open `Install.cmd` and choose the tab **Update**. It shows what your phone has and brings only what changed. You never have to download the
+installer again: every time it opens it looks here for a newer version, and gets it with one button. Windows, your programs and your files stay, and the phone restarts once. Your installer has no such tab? [Do this once](docs/INSTALL.md#updates).
 
 <p align="center"><img src="docs/pictures/update.png" alt="The tab Update: the drivers on the phone next to those of this version" width="760"></p>
 

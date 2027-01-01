@@ -1,18 +1,18 @@
-# Is there a newer version of this project on GitHub? Used by the tab "Update" of the installer window.
+# Is there a newer version of this project on GitHub? The installer window asks that every time it opens, and with the buttons of the tab "Update".
 #   version.ps1 -Check   only asks: saves GitHub's CHANGES.md as work\newest.md and says what is newer      -Get   fetches it into this folder
 # The folder work (your parts, certificate and kits) and a backup are never touched. The version before is kept in work\version_before.
-#   -From <zip or folder>, -Project <folder>   for tests
-param([switch]$Check, [switch]$Get, [string]$From, [string]$Project = (Split-Path $PSScriptRoot))
-$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $name = 'bubblegg/woa-peridot'; $work = "$Project\work"; New-Item -ItemType Directory -Force $work | Out-Null
+#   -List <file>   where GitHub's CHANGES.md goes instead of work\newest.md      -From <zip or folder>, -Project <folder>   for tests
+param([switch]$Check, [switch]$Get, [string]$List, [string]$From, [string]$Project = (Split-Path $PSScriptRoot))
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $name = 'bubblegg/woa-peridot'; $work = "$Project\work"; New-Item -ItemType Directory -Force $work | Out-Null; if (-not $List) { $List = "$work\newest.md" }
 function Get-Version([string]$file) { $m = if (Test-Path $file) { [regex]::Match([IO.File]::ReadAllText($file), '(?m)^## (\d+(?:\.\d+)+)') }; if ($m.Success) { [version]$m.Groups[1].Value } }
 $here = Get-Version "$Project\CHANGES.md"; "this folder: version $here"
 if (-not $From) {
-    try { $r = Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/$name/main/CHANGES.md" -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache' }; [IO.File]::WriteAllBytes("$work\newest.md", $r.RawContentStream.ToArray()) }
+    try { $r = Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/$name/main/CHANGES.md" -TimeoutSec 20 -Headers @{ 'Cache-Control' = 'no-cache' }; [IO.File]::WriteAllBytes($List, $r.RawContentStream.ToArray()) }
     catch { if ([int]$_.Exception.Response.StatusCode -eq 404) { "STOP: There is no newer version on GitHub: the project there is still from before this tab and has no list of versions yet." } else { "STOP: GitHub cannot be reached, is the PC online? ($($_.Exception.Message))" }; exit 1 }
-} else { if (Test-Path $From -PathType Container) { Copy-Item "$From\CHANGES.md" "$work\newest.md" -Force } }
-$new = Get-Version "$work\newest.md"; if (-not $new) { 'STOP: GitHub''s list of versions cannot be read.'; exit 1 }; "GitHub: version $new"
+} else { if (Test-Path $From -PathType Container) { Copy-Item "$From\CHANGES.md" $List -Force } }
+$new = Get-Version $List; if (-not $new) { 'STOP: GitHub''s list of versions cannot be read.'; exit 1 }; "GitHub: version $new"
 if ($new -le $here) { 'You have the newest version.'; exit 0 }
-''; "New since yours:"; foreach ($l in [IO.File]::ReadAllLines("$work\newest.md")) { if ($l -match '^## (\d+(?:\.\d+)+)') { $on = [version]$Matches[1] -gt $here }; if ($on) { $l } }
+''; "New since yours:"; foreach ($l in [IO.File]::ReadAllLines($List)) { if ($l -match '^## (\d+(?:\.\d+)+)') { $on = [version]$Matches[1] -gt $here }; if ($on) { $l } }
 if (-not $Get) { exit 0 }
 
 if (Test-Path "$Project\.git") {      # a clone: git knows best, and it refuses by itself when something was changed here

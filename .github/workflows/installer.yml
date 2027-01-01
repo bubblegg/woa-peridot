@@ -1,0 +1,43 @@
+# Keeps ONE release with one file, F6-Windows-Installer.zip. A new version (CHANGES.md) replaces the file there; there is no release per version,
+# because the installer looks for newer versions by itself and brings them into its own folder (installer/version.ps1).
+name: installer
+on:
+  push:
+    branches: [main]
+    paths: ['CHANGES.md', '.github/workflows/installer.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: installer
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: pack and put it into the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git archive --format=zip --prefix=F6-Windows-Installer/ -o F6-Windows-Installer.zip HEAD
+          cat > notes.md <<'END'
+          **Download `F6-Windows-Installer.zip` below**, unpack it into a folder with a short path and without spaces, for example `C:\F6`, and open `Install.cmd`.
+
+          You need this download only once. The installer looks for new versions by itself every time it opens, and brings them with one button.
+
+          Already have this Windows on your phone? Use the tab *Update* there: Windows, programs and files stay.
+
+          A new installation deletes everything on the phone. What you need and how it goes: [the page of the project](https://github.com/bubblegg/woa-peridot#easy-install). What is new: [the list of changes](https://github.com/bubblegg/woa-peridot/blob/main/CHANGES.md).
+          END
+          git tag -f installer
+          git push -f origin refs/tags/installer
+          if gh release view installer > /dev/null 2>&1; then
+            gh release upload installer F6-Windows-Installer.zip --clobber
+            gh release edit installer --title 'Windows installer for the Poco F6' --notes-file notes.md --latest
+          else
+            gh release create installer F6-Windows-Installer.zip --verify-tag --title 'Windows installer for the Poco F6' --notes-file notes.md --latest
+          fi
+          # the two releases from the time when every version had its own
+          for old in v2027.1.3 v2027.1.4; do
+            if gh release view "$old" > /dev/null 2>&1; then gh release delete "$old" --yes --cleanup-tag; fi
+          done

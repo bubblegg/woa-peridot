@@ -1,9 +1,10 @@
 # The installer window (started by Install.cmd). It only collects answers and runs the same scripts that docs\INSTALL.md describes.
 #   Tab "Install"   one step after the other. A step opens only when the result of every step before it is really there, not just because it worked once
 #   Tab "Update"    for a phone that has this Windows: what is on it, what is new, and bringing only that. Windows, programs and files stay
-#   -Open update   starts with that tab      -Settings <file>   where the answers are kept
-#   for tests: -Pictures <folder>   saves a picture of every page and closes      -Report <file>   what a phone would say about itself
-param([string]$Settings, [string]$Pictures, [ValidateSet('install', 'update')][string]$Open = 'install', [string]$Report)
+# Every time it opens it asks GitHub in the background whether there is a newer version, and offers it with one button. So one download is enough for good.
+#   -Open update   starts with that tab      -Settings <file>   where the answers are kept      -Fresh   opened again after getting a new version
+#   for tests: -Pictures <folder>   saves a picture of every page and closes      -Report <file>   what a phone would say about itself      -From <folder>   a project folder in place of GitHub
+param([string]$Settings, [string]$Pictures, [ValidateSet('install', 'update')][string]$Open = 'install', [string]$Report, [switch]$Fresh, [string]$From)
 $ErrorActionPreference = 'Stop'; Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 $repo = Split-Path $PSScriptRoot; $work = "$repo\work"; New-Item -ItemType Directory -Force $work | Out-Null; if (-not $Settings) { $Settings = "$work\installer.json" }
 $S = @{ Tools = ''; Backup = ''; Iso = ''; Kit = ''; Country = ''; Done = @(); Checked = ''; WinKit = ''; Serial = '' }
@@ -31,10 +32,10 @@ $py = "$work\python\python.exe"; function Get-Tool([string]$n) { foreach ($e in 
   <Border DockPanel.Dock="Bottom" Background="#262C36" CornerRadius="6" Padding="12"><StackPanel><TextBlock Text="Phone" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="Phone" Text="looking ..." FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></Border>
   <StackPanel x:Name="Steps"/></DockPanel></Border>
  <Grid Grid.Column="1" Margin="28,22"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-  <StackPanel><TextBlock x:Name="Head" FontSize="24" FontWeight="SemiBold"/><TextBlock x:Name="Text" TextWrapping="Wrap" Foreground="#C6CED9" Margin="0,8,0,16" LineHeight="21"/></StackPanel>
+  <StackPanel><Border x:Name="News" Visibility="Collapsed" Background="#1F3A66" CornerRadius="6" Padding="14,9" Margin="0,0,0,16"><DockPanel><Button x:Name="NewsGet" DockPanel.Dock="Right" Content="Get the new version" Padding="12,7" Margin="12,0,0,0" VerticalAlignment="Center"/><TextBlock x:Name="NewsT" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel></Border><TextBlock x:Name="Head" FontSize="24" FontWeight="SemiBold"/><TextBlock x:Name="Text" TextWrapping="Wrap" Foreground="#C6CED9" Margin="0,8,0,16" LineHeight="21"/></StackPanel>
   <StackPanel Grid.Row="1">
    <StackPanel x:Name="Upd" Visibility="Collapsed">
-    <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdGet" Content="Get the new version" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/><Button x:Name="UpdNet" Content="Look on GitHub" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="This installer" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdHere" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
+    <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdGet" Content="Get the new version" Padding="12,7" Margin="8,0,0,0"/><Button x:Name="UpdNet" Content="Look on GitHub" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="This installer" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdHere" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
     <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdLook" Content="Look at the phone" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="Phone" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdPhone" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
     <Border Background="#1B1F26" CornerRadius="6" Padding="14,9" Margin="0,0,0,8"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"><Button x:Name="UpdBack" Content="Choose" Style="{StaticResource Quiet}" Padding="12,7" Margin="8,0,0,0"/></StackPanel><StackPanel><TextBlock Text="Backup of this phone (its keys are needed to build drivers)" Foreground="#AEB8C6" FontSize="12"/><TextBlock x:Name="UpdBackT" FontWeight="SemiBold" TextWrapping="Wrap"/></StackPanel></DockPanel></Border>
     <ListView x:Name="UpdList" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Height="172" Margin="0,2,0,12" Background="#101318" Foreground="#E9EDF2" BorderThickness="0" FontSize="13" AutomationProperties.Name="Drivers on the phone and in this version">
@@ -120,7 +121,7 @@ function Show-Steps {
     }
 }
 function Show-Page {
-    $u = $tab -eq 'update'; foreach ($b in 'TabI', 'TabU') { $ui[$b].Background = Get-Color $(if (($b -eq 'TabU') -eq $u) { '#2F6FED' } else { '#343B46' }); $ui[$b].IsEnabled = -not $job }; $ui.Upd.Visibility = $(if ($u) { 'Visible' } else { 'Collapsed' }); if ($u) { Show-Update; return }
+    Show-News; $u = $tab -eq 'update'; foreach ($b in 'TabI', 'TabU') { $ui[$b].Background = Get-Color $(if (($b -eq 'TabU') -eq $u) { '#2F6FED' } else { '#343B46' }); $ui[$b].IsEnabled = -not $job }; $ui.Upd.Visibility = $(if ($u) { 'Visible' } else { 'Collapsed' }); if ($u) { Show-Update; return }
     Update-Results; while (-not (Test-Open $cur)) { $script:cur-- }; $p = $steps[$cur]; $ui.Head.Text = $p.Head; $ui.Text.Text = $p.Text; $ui.Go.Content = $p.Go; $ui.Files.Visibility = $(if ($p.Id -eq 'files') { 'Visible' } else { 'Collapsed' }); $ui.Space.Visibility = $(if ($p.Id -eq 'room') { 'Visible' } else { 'Collapsed' })
     $ui.Side.Visibility = $(if ($p.Id -in 'room', 'backup' -or ($p.Id -eq 'files' -and $needCompiler)) { 'Visible' } else { 'Collapsed' }); $ui.Side.Content = $(if ($p.Id -eq 'files') { 'Install the compiler' } else { 'Start the recovery' }); $ui.Have.Visibility = $(if ($p.Id -eq 'backup') { 'Visible' } else { 'Collapsed' }); $ui.Next.Visibility = $(if ($cur -lt $steps.Count - 1) { 'Visible' } else { 'Collapsed' })
     if ($p.Id -eq 'room') { $ui.Only.Visibility = $(if (Test-Path "$($S.Backup)\new_table\plan.txt") { 'Visible' } else { 'Collapsed' }); $script:total = [int](Get-Total); if ($total -ge 88) { $v = $ui.Size.Value; $ui.Size.Minimum = 64; $ui.Size.Maximum = $total - 25; if ($v -lt 64) { $ui.Size.Value = [math]::Round($total / 2) } }; Show-Space }
@@ -188,7 +189,7 @@ function Use-Backup {
 function Set-Backup([string]$f) { $script:before = $S.Backup; $S.Backup = $f; Save-Settings; $ui.Backup.Text = $f; Start-Job1 backup @("$ps partition\check_backup.ps1 -Backup `"$f`"") }
 
 # ---------------------------------------------------------------- tab "Update"
-$tab = 'install'; $dirty = $false; $phone = $null; $plan = @(); $repFile = "$work\phone.json"; $ukit = "$work\update\kit"
+$tab = 'install'; $look = ''; $dirty = $false; $phone = $null; $plan = @(); $repFile = "$work\phone.json"; $ukit = "$work\update\kit"
 function Get-Version([string]$file) { $m = if (Test-Path $file) { [regex]::Match([IO.File]::ReadAllText($file), '(?m)^## (\d+(?:\.\d+)+)') }; if ($m.Success) { [version]$m.Groups[1].Value } }
 function Test-Newer($a, $b) { $x = $null; $y = $null; if (-not [version]::TryParse("$a", [ref]$x)) { return $false }; if (-not [version]::TryParse("$b", [ref]$y)) { return $true }; $x -gt $y }
 # What the phone has against what this folder has. A phone that cannot tell yet gets everything; it leaves out by itself what it has already
@@ -200,15 +201,21 @@ function Get-Plan {
         [pscustomobject]@{ Name = $p.name; What = $p.what; Have = $(if ($h) { $h } elseif ($phone) { '-' } else { '' }); New = $p.version; State = $st; Todo = $st -in 'not known', 'missing', 'update'; Color = $(if ($st -in 'missing', 'update') { '#FFC661' } elseif ($st -eq 'same') { '#8FD6A8' } else { '#AEB8C6' }) }
     }
 }
+# Is there a newer version on GitHub? Shown on both tabs. It touches nothing else on the page, because the answer comes in while somebody is reading or typing
+function Show-News {
+    $here = Get-Version "$repo\CHANGES.md"; $net = Get-Version "$work\newest.md"; $n = $net -and $net -gt $here
+    $ui.News.Visibility = $(if ($n -and $tab -ne 'update') { 'Visible' } else { 'Collapsed' }); $ui.NewsT.Text = "Version $net is on GitHub, this folder has $here. Your backup, downloads and finished steps stay."
+    $ui.UpdGet.Visibility = $(if ($n) { 'Visible' } else { 'Collapsed' }); $ui.UpdHere.Text = "Version $here$(if ($n) { ". Version $net is on GitHub" } elseif ($look -eq 'busy') { ', looking on GitHub ...' } elseif ($look -eq 'failed') { ', GitHub was not reached' } elseif ($net) { ', the newest one' })"
+    foreach ($b in 'NewsGet', 'UpdGet') { $ui[$b].IsEnabled = -not $job }
+}
 function Show-Update {
-    $here = Get-Version "$repo\CHANGES.md"; $net = Get-Version "$work\newest.md"; $script:plan = @(Get-Plan); $todo = @($plan | Where-Object Todo); $b = Test-Backup
+    $here = Get-Version "$repo\CHANGES.md"; $script:plan = @(Get-Plan); $todo = @($plan | Where-Object Todo); $b = Test-Backup
     $ui.Head.Text = 'Update the phone'; $ui.Text.Text = 'For a phone that has this Windows already. Brings new drivers, settings and features; Windows, your programs and your files stay. The phone restarts once.'
-    $ui.UpdHere.Text = "Version $here$(if ($net -and $net -gt $here) { ". Version $net is on GitHub" } elseif ($net) { ', the newest one' } else { '' })"; $ui.UpdGet.Visibility = $(if ($net -and $net -gt $here) { 'Visible' } else { 'Collapsed' })
     $new = -not $phone.project -or (Test-Newer $here $phone.project)
     $ui.UpdPhone.Text = $(if (-not $phone) { 'Not looked at yet. Connect it with Windows running, then press the button' } elseif ($phone.format -ne 1) { 'Has an older version that cannot tell what is installed' } else { "Version $(if ($phone.project) { $phone.project } else { 'older than 2027.1.2' }), $($todo.Count) of $($plan.Count) drivers need an update$(if ($boot) { ', and the start image' })" })
     $ui.UpdBackT.Text = $(if ($b) { "$($b.Substring(0, 1).ToUpper())$($b.Substring(1))" } else { $S.Backup }); $ui.UpdList.ItemsSource = @($plan | Sort-Object { -not $_.Todo }, { $_.State -ne 'newer' })
     foreach ($x in 'Files', 'Space', 'Have', 'Next') { $ui[$x].Visibility = 'Collapsed' }; $ui.Side.Visibility = $(if ($needCompiler) { 'Visible' } else { 'Collapsed' }); $ui.Side.Content = 'Install the compiler'; $ui.Side.IsEnabled = -not $job
-    $script:can = [bool]$phone -and -not $b -and ($todo.Count -or $new -or $boot); $ui.Go.Content = 'Update the phone'; $ui.Go.IsEnabled = -not $job -and $can; foreach ($x in 'UpdNet', 'UpdGet', 'UpdLook', 'UpdBack') { $ui[$x].IsEnabled = -not $job }
+    $script:can = [bool]$phone -and -not $b -and ($todo.Count -or $new -or $boot); $ui.Go.Content = 'Update the phone'; $ui.Go.IsEnabled = -not $job -and $can; foreach ($x in 'UpdNet', 'UpdLook', 'UpdBack') { $ui[$x].IsEnabled = -not $job }
     if ($phone -and -not $can -and -not $b) { Set-Note 'The phone is up to date.' '#1F4D36' } elseif ($phone -and $b) { Set-Note 'Choose the backup of this phone first. The update is built with its keys.' '#8A5A00' } else { Set-Note '' }; Show-Steps
 }
 function Start-Update {
@@ -222,8 +229,9 @@ function Start-Update {
 }
 function Complete-Update([string]$id, [bool]$ok, [string]$text) {
     if ($id -in 'u_look', 'u_update') { $script:phone = if (Test-Path $repFile) { try { [IO.File]::ReadAllText($repFile) | ConvertFrom-Json } catch { $null } } }; $all = $ui.Log.Text
-    if ($id -eq 'u_get' -and $ok -and $all -match 'NEW VERSION READY') { [void][Windows.MessageBox]::Show($win, 'The new version is here. The window opens again now.', 'Poco F6'); Start-Process "$repo\Install.cmd" -ArgumentList '-Open update' -WindowStyle Hidden; $win.Close(); return }
-    Show-Page; if (-not $ok) { if ($needCompiler) { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, you accept Microsoft's licence with it), then try again." '#8A5A00' } else { $m = [regex]::Matches($all, '(?m)^STOP: (.+)$'); Set-Note $(if ($m.Count) { $m[$m.Count - 1].Groups[1].Value.Trim() } else { 'That did not work. The last lines below say why. You can try again.' }) '#7A2A2A' } }
+    if ($id -eq 'u_get' -and $ok -and $all -match 'NEW VERSION READY') { Start-Process "$repo\Install.cmd" -ArgumentList "-Open $tab -Fresh" -WindowStyle Hidden; $win.Close(); return }
+    if ($id -eq 'u_net') { $script:look = $(if ($ok) { 'ok' } else { 'failed' }) }
+    Show-Page; if (-not $ok) { if ($needCompiler -and $id -eq 'u_update') { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, you accept Microsoft's licence with it), then try again." '#8A5A00' } else { $m = [regex]::Matches($all, '(?m)^STOP: (.+)$'); Set-Note $(if ($m.Count) { $m[$m.Count - 1].Groups[1].Value.Trim() } else { 'That did not work. The last lines below say why. You can try again.' }) '#7A2A2A' } }
     elseif ($id -eq 'u_update') { Set-Note 'Updated. The phone has checked itself, everything is right.' '#1F4D36' }
     elseif ($id -eq 'u_net') { $n = Get-Version "$work\newest.md"; if ($n -gt (Get-Version "$repo\CHANGES.md")) { Set-Note "Version $n is there. What is new stands below; `"Get the new version`" brings it into this folder." '#8A5A00' } else { Set-Note 'You have the newest version.' '#1F4D36' } }
 }
@@ -233,20 +241,24 @@ function Set-Tab([string]$t) { $script:tab = $t; $ui.Log.Clear(); Show-Page }
 $shared = [hashtable]::Synchronized(@{ Tools = $S.Tools; Phone = ''; Serial = ''; Pause = $false; Stop = $false })
 $rs = [runspacefactory]::CreateRunspace(); $rs.Open(); $rs.SessionStateProxy.SetVariable('h', $shared); $bg = [powershell]::Create(); $bg.Runspace = $rs
 [void]$bg.AddScript({ $turn = 0; while (-not $h.Stop) { if (-not $h.Pause -and $h.Tools) { $r = 'none'; $n = ''; foreach ($q in @('fastboot', 'devices'), @('adb', 'devices')) { foreach ($e in '.exe', '.cmd') { $f = "$($h.Tools)\$($q[0])$e"; if (Test-Path $f) { $o = (cmd.exe /c "`"$f`" $($q[1]) 2>&1") -join "`n"; if ($q[0] -eq 'fastboot' -and $o -match '(?m)^(\S+)\s+fastboot') { $n = $Matches[1]; $r = 'fastboot' } elseif ($o -match '(?m)^(\S+)\s+(recovery|sideload|unauthorized|device)\s*$') { $n = $Matches[1]; $r = $Matches[2] }; break } }; if ($r -ne 'none') { break } }; if ($r -eq 'none' -and ($h.Phone -ne 'windows' -or $turn++ % 3 -eq 0)) { if (Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'USB\\VID[_]1209&PID[_]000%' AND Present = TRUE" -ErrorAction SilentlyContinue) { $r = 'windows' } } elseif ($r -eq 'none') { $r = 'windows' }; $h.Serial = $n; $h.Phone = $r }; Start-Sleep 2 } }); [void]$bg.BeginInvoke()
+# Is there a newer version? Asked once per start, beside everything else. The answer goes into a file of its own and is taken over when no step is running
+$ask = @{ List = "$work\newest_now.md" }; if ($From) { $ask.From = $From }; $src = $(if ($From) { " -From `"$From`"" })
+if (-not $Pictures) { $look = 'busy'; $nrs = [runspacefactory]::CreateRunspace(); $nrs.Open(); $nrs.SessionStateProxy.SetVariable('h', $shared); $nbg = [powershell]::Create(); $nbg.Runspace = $nrs; [void]$nbg.AddScript({ param($v, $a) try { & $v -Check @a | Out-Null; $h.News = $(if ($LASTEXITCODE -eq 0) { 'ok' } else { 'failed' }) } catch { $h.News = 'failed' } }).AddArgument("$repo\installer\version.ps1").AddArgument($ask); [void]$nbg.BeginInvoke() }
+function Read-News { $a = $shared.News; $shared.News = ''; if ($a -eq 'ok') { try { Move-Item -LiteralPath $ask.List "$work\newest.md" -Force } catch { $a = 'failed' } }; $script:look = $a; Show-News }
 $names = @{ none = 'not found'; windows = 'running Windows'; fastboot = 'in fastboot'; recovery = 'in the recovery'; device = 'running Android'; unauthorized = 'please allow this PC on the phone'; sideload = 'in a recovery without access for the PC'; '' = 'looking ...' }
 
 foreach ($k in 'Backup', 'Iso', 'Country') { $ui[$k].Text = $S[$k] }
 foreach ($k in 'Backup') { $ui["${k}B"].Tag = $k; $ui["${k}B"].Add_Click({ $d = New-Object Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $ui[$this.Tag].Text = $d.SelectedPath } }) }
 foreach ($k in 'Backup', 'Iso', 'Country') { $ui[$k].Add_TextChanged({ if ($job -or $tab -ne 'install' -or $steps[$cur].Id -ne 'files') { return }; $d = $false; foreach ($n in 'Backup', 'Iso', 'Country') { if ($ui[$n].Text.Trim().Trim('"') -ne $S[$n]) { $d = $true } }; if ($d -ne $dirty) { $script:dirty = $d; Show-Page } }) }      # changed, but not prepared with it: nothing further opens
 $ui.IsoB.Add_Click({ $d = New-Object Microsoft.Win32.OpenFileDialog; $d.Filter = 'Windows image|*.iso'; if ($d.ShowDialog()) { $ui.Iso.Text = $d.FileName } })
-$ui.TabI.Add_Click({ Set-Tab 'install' }); $ui.TabU.Add_Click({ Set-Tab 'update' }); $ui.UpdNet.Add_Click({ Start-Job1 u_net @("$ps installer\version.ps1 -Check") }); $ui.UpdGet.Add_Click({ Start-Job1 u_get @("$ps installer\version.ps1 -Get") })
+$ui.TabI.Add_Click({ Set-Tab 'install' }); $ui.TabU.Add_Click({ Set-Tab 'update' }); $ui.UpdNet.Add_Click({ Start-Job1 u_net @("$ps installer\version.ps1 -Check$src") }); foreach ($b in 'UpdGet', 'NewsGet') { $ui[$b].Add_Click({ Start-Job1 u_get @("$ps installer\version.ps1 -Get$src") }) }
 $ui.UpdLook.Add_Click({ Start-Job1 u_look @("$ps installer\phone.ps1 -Read `"$repFile`"") }); $ui.UpdBack.Add_Click({ Use-Backup })
 $ui.Go.Add_Click({ Start-Step }); $ui.Side.Add_Click({ Start-Side }); $ui.Have.Add_Click({ Use-Backup }); $ui.Only.Add_Checked({ Show-Space }); $ui.Next.Add_Click({ Update-Results; if (Test-Done $cur) { $script:cur++ }; Show-Page }); $ui.Size.Add_ValueChanged({ Show-Space }); $ui.Keep.Add_Checked({ Show-Space }); $ui.Drop.Add_Checked({ Show-Space })
-$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(300); $timer.Add_Tick({ $ui.Phone.Text = $(if ($job) { 'busy with this step' } else { $names["$($shared.Phone)"] }); if ($job) { $gone = try { $job.HasExited } catch { $false }; Read-Output; if ($job -and $gone) { $script:quiet++; if ($quiet -gt 5) { [IO.File]::AppendAllText($out, "The step ended without a result.`r`nEXIT=1`r`n") } } else { $script:quiet = 0 } } })
+$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(300); $timer.Add_Tick({ $ui.Phone.Text = $(if ($job) { 'busy with this step' } else { $names["$($shared.Phone)"] }); if ($job) { $gone = try { $job.HasExited } catch { $false }; Read-Output; if ($job -and $gone) { $script:quiet++; if ($quiet -gt 5) { [IO.File]::AppendAllText($out, "The step ended without a result.`r`nEXIT=1`r`n") } } else { $script:quiet = 0 } } elseif ($shared.News) { Read-News } })
 $win.Add_Closing({ if ($job -and -not (Confirm-It "A step is still running. Closing the window does not stop it.`n`nClose anyway?")) { $_.Cancel = $true } })
 # settings of a window from before 2027.1.2 do not know which backup was checked and which kit is on the phone
 if ($S.Done -contains 'backup' -and -not $S.Checked) { $S.Checked = $S.Backup }; if ($S.Done -contains 'win' -and -not $S.WinKit) { $S.WinKit = $S.Kit }
-Update-Results; while ($cur -lt $steps.Count - 1 -and (Test-Done $cur)) { $cur++ }; $tab = $Open; if ($Report) { $phone = [IO.File]::ReadAllText($Report) | ConvertFrom-Json }; Show-Page
+Update-Results; while ($cur -lt $steps.Count - 1 -and (Test-Done $cur)) { $cur++ }; $tab = $Open; if ($Report) { $phone = [IO.File]::ReadAllText($Report) | ConvertFrom-Json }; Show-Page; if ($Fresh) { Set-Note "This installer is version $(Get-Version "$repo\CHANGES.md") now." '#1F4D36' }
 if ($Pictures) {
     $win.WindowStartupLocation = 'Manual'; $win.Left = -3000; $win.ShowInTaskbar = $false; $win.Show(); $q = { param($n) $win.UpdateLayout(); $r = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$win.ActualWidth, [int]$win.ActualHeight, 96, 96, [Windows.Media.PixelFormats]::Pbgra32); $r.Render($win); $e = New-Object Windows.Media.Imaging.PngBitmapEncoder; $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($r)); $f = [IO.File]::Create("$Pictures\$n.png"); $e.Save($f); $f.Close() }
     if ($Open -eq 'update') { & $q 'update'; $win.Close() } else { for ($i = 0; $i -lt $steps.Count; $i++) { $script:cur = $i; Show-Page; & $q "page$($i + 1)"; if ($steps[$i].Id -eq 'room') { $ui.Drop.IsChecked = $true; Show-Space; & $q 'page5b' } }; $win.Close() }

@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.5
+- **The installer looks for new versions by itself** every time it opens, also before a first installation, and gets them with one button. You never have to
+  download it again.
+
 ## 2027.1.4
 - **All three screens of the Poco F6 are supported.** The phone was built with `n16t_36_0f_0b`, `n16t_42_02_0a` and `n16t_42_0a_0c`; until now only the first one worked.
   The start image asks the phone's boot loader which one is there and uses the description that belongs to it. Tested so far: `n16t_36_0f_0b`.

@@ -69,8 +69,8 @@ Made and tested with the firmware **`OS2.0.109.0.VNPEUXM`** (HyperOS 2, Android 
 ## Changing something
 - **Every change of a driver or of the start image needs a new version**, otherwise no phone gets it in an update. `python -I build\sources.py --set` finds what
   changed and raises the numbers; the kit is not built before. Describe the change in [`CHANGES.md`](../CHANGES.md) under a new version of the project.
-- **A release:** push the tag `v<version>`, the same version as on top of `CHANGES.md`. GitHub then packs `F6-Windows-Installer.zip` and publishes it
-  ([release.yml](../.github/workflows/release.yml)). It holds exactly what is in this repository, no kit and no files of other makers.
+- **No release per version.** Push to `main`: every installer finds the new version there by itself. There is one release, `installer`, with one file for
+  people who start; GitHub replaces that file with every new version ([installer.yml](../.github/workflows/installer.yml)). It holds exactly what is in this repository, no kit and no files of other makers.
 - A small kit for a phone that has this Windows: `python -I build\kit.py --update f6snd f6sns --no-boot --backup ... --country ... --out ...`
 - One driver: `python -I build\kit.py --only f6snd --backup ... --country ... --out ...` builds just that package.
 - Versions and the order of installation: [`build/packages.json`](../build/packages.json).

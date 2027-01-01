@@ -114,8 +114,9 @@ Windows, your programs and your files stay. Open `Install.cmd` and choose the ta
 **No such tab?** Then your installer is older than 2027.1.2. Download the new one once, and copy everything in it over your old folder. Do not delete the
 folder `work` or your backup in it: they hold your certificate, and the backup of your phone that nobody can replace. From then on the tab does it:
 
-1. **Look on GitHub** asks for a newer version and shows what is new. *Get the new version* brings it into this folder; your backup, certificate and parts stay.
-   (In a clone made with git it runs `git pull`.)
+1. The installer looks on GitHub for a newer version by itself every time it opens (it only reads the list of versions there, nothing about you is sent).
+   If there is one, *Get the new version* brings it into this folder; your backup, certificate and parts stay. (In a clone made with git it runs `git pull`.)
+   **Look on GitHub** asks again and shows what is new.
 2. Connect the phone with Windows running, tap **Show files** on it, and press **Look at the phone**. The list shows every driver: what the phone has, what this
    version has, and what needs an update. A phone with a version before 2027.1.2 cannot tell yet; it gets everything and leaves out by itself what it has.
 3. Choose the backup of this phone if it is not set. The drivers are built with its keys.
