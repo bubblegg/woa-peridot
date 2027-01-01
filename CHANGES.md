@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.14
+- **The PC sees the phone while Windows runs.** On a phone that was set up only with this project, *Show files* never came up and *Look at the phone* found nothing: Windows needs a few more
+  USB settings than the setup made. They come with every update. If your PC does not see the phone yet, take the way [through Mass Storage Mode](docs/INSTALL.md#update-through-mass-storage-mode) this once.
+
 ## 2027.1.13
 - **The normal update works through Mass Storage Mode, too.** The tab *Update* sees by itself whether the phone runs Windows, shows its storage or is in fastboot. Then it puts the update straight
   into the phone's Windows, without *Show files* and without the repair: no driver is switched off, and what the phone has already is left out. [How it goes](docs/INSTALL.md#update-through-mass-storage-mode).

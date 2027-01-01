@@ -6,7 +6,7 @@ param([switch]$Remove, [switch]$Check)
 $ErrorActionPreference = 'Stop'; $dir = "$env:ProgramFiles\F6Files"; $exe = "$dir\f6files.exe"; $run = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'; $usb = 'HKLM:\SYSTEM\CurrentControlSet\Control\USBFN'
 if ($Check) {
     $i = @((Get-ItemProperty "$usb\Configurations\$((Get-ItemProperty $usb -ErrorAction SilentlyContinue).CurrentConfiguration)" -ErrorAction SilentlyContinue).InterfaceList)
-    $ok = (Test-Path $exe) -and (Get-ItemProperty $run -ErrorAction SilentlyContinue).F6Files -and $i -contains 'MTP'; "$(if ($ok) { 'ok     ' } else { 'WRONG  ' }) files over USB"; exit [int](-not $ok) }
+    $ok = (Test-Path $exe) -and (Get-ItemProperty $run -ErrorAction SilentlyContinue).F6Files -and $i -contains 'MTP' -and (Test-Path "$usb\Default"); "$(if ($ok) { 'ok     ' } else { 'WRONG  ' }) files over USB"; exit [int](-not $ok) }
 # The running program is never stopped here: in the middle of a transfer that locks the phone's USB controller up until the next restart. Windows lets a running program be renamed, and deletes it at the restart
 Add-Type -Namespace F6 -Name Disk -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string a, string b, uint f);'
 function Step-Aside { if (-not (Test-Path $exe)) { return }; $old = "$dir\f6files_$([DateTime]::Now.Ticks).old"; Move-Item -LiteralPath $exe $old; if (-not [F6.Disk]::MoveFileEx($old, [NullString]::Value, 4)) { "the old program stays as $old" } }
@@ -24,5 +24,10 @@ Set-Value "$usb\Configurations\F6Files" @{ InterfaceList = [string[]]@('MTP'); b
 # A phone that offers more than this over USB, MTP among it, keeps its own description
 $now = Get-ItemProperty $usb -ErrorAction SilentlyContinue; if ($now.CurrentConfiguration -and $now.CurrentConfiguration -ne 'F6Files' -and @((Get-ItemProperty "$usb\Configurations\$($now.CurrentConfiguration)" -ErrorAction SilentlyContinue).InterfaceList) -contains 'MTP') { "files over USB: installed, part of '$($now.CurrentConfiguration)'"; exit 0 }
 # 1209:0004 is one of the numbers that pid.codes keeps for tests; to be replaced by one of our own
-Set-Value $usb @{ idVendor = 0x1209; idProduct = 4; bcdDevice = 0x100; ManufacturerString = 'Xiaomi'; ProductString = 'Poco F6'; CurrentConfiguration = 'F6Files' }
+# The serial number tells two phones on one PC apart. It is made up from this Windows' own number and says nothing about the phone
+$id = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes("F6Files$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid)")); $serial = 'F6' + [BitConverter]::ToString($id, 0, 5).Replace('-', '')
+$say = @{ idVendor = 0x1209; idProduct = 4; bcdDevice = 0x100; ManufacturerString = 'Xiaomi'; ProductString = 'Poco F6'; SerialNumberString = $serial }
+# Windows' USB driver takes whatever is not set from "Default". A new Windows has no such key. Without these settings and a serial number the driver made no device at all, and the PC saw nothing (1 Jan 2027; which one of them it needs was not tried one by one)
+Set-Value "$usb\Default" $say; Set-Value "$usb\Configurations\Default" @{ InterfaceList = [string[]]@('MTP'); bmAttributes = 0x80; bMaxPower = 250; MSOSCompatIdDescriptor = $ms }
+Set-Value $usb ($say + @{ CurrentConfiguration = 'F6Files' })
 'files over USB: installed, works after the next restart'
