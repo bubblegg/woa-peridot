@@ -134,9 +134,9 @@ For a phone whose Windows does not start any more, or when an update went wrong.
 1. Tab **Update**, tick **Repair**, choose the backup of this phone. Bring the phone to fastboot (hold *Volume Down* while it starts) or to the recovery.
 2. **Repair the phone** builds a complete kit and starts the phone with its start image. Keep pressing *Volume Up* and choose *Mass Storage Mode* when the window says so.
    Windows on the PC asks for permission, because the phone's storage is written directly.
-3. When the window says so, hold *Power* for about 10 seconds and keep holding *Volume Down* until fastboot appears. Then leave the phone alone for about 10 minutes:
-   it restarts twice by itself and checks itself.
+3. When the window says so, hold *Power* for about 10 seconds and keep holding *Volume Down* until fastboot appears. Then leave the phone alone for about 5 minutes:
+   it shows each step on its screen, restarts once or twice by itself and checks itself.
 
 All drivers of this project are switched off first, so Windows starts even if one of them is broken, and then puts the new ones in by itself. A driver that is newer than
-the one in the kit stays. By hand: `setup\install.ps1 -Repair -Fastboot <fastboot.exe> -Adb <adb.exe>` from a complete kit, as administrator.
+the one in the kit stays. By hand: `setup\install.ps1 -Repair -Fastboot <fastboot.exe> -Adb <adb.exe> -Backup <folder>` from a complete kit, as administrator.
 The result is in `C:\f6woa\update.log`. A Windows that was damaged itself cannot be repaired this way.

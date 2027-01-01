@@ -5,9 +5,9 @@
 #   -Windows W: -Esp S:   for people who gave both partitions drive letters themselves: nothing is searched and nothing formatted
 #   -Yes                  no question before formatting (the installer window has asked)
 #   -OnlyKit              Windows is on the phone already: only put the kit and the start settings there again
-#   -Repair [-Adb <adb.exe>]   for a Windows that does not start any more, or to bring new drivers without it. The phone may be in fastboot or in the recovery. Programs, files and accounts stay.
+#   -Repair [-Adb <adb.exe>] [-Backup <folder>]   for a Windows that does not start any more, or to bring new drivers without it. The phone may be in fastboot or in the recovery. Programs, files and accounts stay.
 #                         Switches the project's drivers off in the phone's Windows, renews its start files and puts the kit there; update.ps1 -Repair then does the rest on the phone
-param([string]$Iso, [string]$Edition = 'Windows 11 Pro', [string]$Fastboot = 'fastboot.exe', [ValidatePattern('^[A-Za-z]:$')][string]$Windows, [ValidatePattern('^[A-Za-z]:$')][string]$Esp, [switch]$OnlyKit, [switch]$Repair, [string]$Adb, [switch]$Yes, [int]$WaitMinutes = 20)
+param([string]$Iso, [string]$Edition = 'Windows 11 Pro', [string]$Fastboot = 'fastboot.exe', [ValidatePattern('^[A-Za-z]:$')][string]$Windows, [ValidatePattern('^[A-Za-z]:$')][string]$Esp, [switch]$OnlyKit, [switch]$Repair, [string]$Adb, [string]$Backup, [switch]$Yes, [int]$WaitMinutes = 20)
 $ErrorActionPreference = 'Stop'; $kit = Split-Path $PSScriptRoot; $log = Join-Path $kit 'install.log'; $stays = $OnlyKit -or $Repair
 function Say([string]$s) { "$(Get-Date -Format HH:mm:ss) $s" | Tee-Object -FilePath $log -Append }
 function Invoke-Fastboot([string]$a) { (cmd.exe /c "`"$Fastboot`" $a 2>&1") -join "`n" }
@@ -46,11 +46,20 @@ function Disable-Drivers([string]$set) {
             } }
         $off = @($off | Select-Object -Unique); [IO.File]::WriteAllLines($note, [string[]]@($off | ForEach-Object { "$_ $($was[$_])" })); Write-VolumeCache $w[0]
         foreach ($n in $off) { $k = $root.OpenSubKey($n, $true); $k.SetValue('Start', 4, 'DWord'); $k.Close() }
-        # the rest is done by Windows itself: a service that only starts update.ps1. Windows calls that a failed service, because it is none; it deletes itself at the end
-        $k = $root.CreateSubKey('F6WoARepair'); $k.SetValue('Type', 16, 'DWord'); $k.SetValue('Start', 2, 'DWord'); $k.SetValue('ErrorControl', 0, 'DWord'); $k.SetValue('ObjectName', 'LocalSystem'); $k.SetValue('DependOnService', [string[]]@('Schedule', 'PlugPlay'), 'MultiString')
-        $k.SetValue('ImagePath', '%SystemRoot%\System32\cmd.exe /c start "" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\f6woa\new\setup\update.ps1 -Install -Repair', 'ExpandString'); $k.Close()
+        # the rest is done by Windows itself: its setup runs this command before anybody can sign in, over the whole screen (the first installation starts the same way). update.ps1 takes it out again
+        $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SYS\Setup', $true); $k.SetValue('CmdLine', 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\f6woa\new\setup\update.ps1 -Install -Repair'); $k.SetValue('SetupType', 2, 'DWord'); $k.Close()
     } finally { $root.Close() }
     if (-not $off.Count) { throw 'this Windows has none of the drivers' }; Say "$($off.Count) drivers of the phone switched off until the new ones are in"
+}
+# The repaired Windows starts from memory once, nothing is flashed, so the slot keeps its mark "successful". Without that mark (somebody flashed the start image by hand) the bootloader gives up
+# after 7 starts, maybe in the middle of the repair: then the start image is written and marked through the recovery, as in the first installation
+function Start-Repaired {
+    if ((Invoke-Fastboot 'getvar slot-successful:a') -match 'slot-successful:a:\s*no') {
+        if (-not $Adb -or -not $Backup) { throw 'the start image in the phone is not marked as good, the phone would give up on it after 7 starts. Run setup\make_permanent.ps1 (installer: "Install Windows"); the repair then goes on by itself' }
+        Say 'The start image in the phone is not marked as good, the phone would give up on it after 7 starts. Writing and marking it through the recovery ...'
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\make_permanent.ps1" -Backup $Backup -Adb $Adb -Fastboot $Fastboot | ForEach-Object { Say "  $_" }; if ($LASTEXITCODE) { throw 'the start image could not be written' }; return
+    }
+    $r = Invoke-Fastboot "boot `"$kit\boot.img`""; if ($r -match 'FAILED') { throw "fastboot: $r" }
 }
 $image = $null; $phone = $null; $hives = @()
 try {
@@ -107,9 +116,13 @@ try {
     New-Item -ItemType Directory -Force "$w\f6woa" | Out-Null; Invoke-Step 'permissions' { icacls.exe "$w\f6woa" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q }
     if ($Repair) {      # update.ps1 finds it where an update over USB is unpacked, too
         if ((Get-Volume -DriveLetter $w[0]).SizeRemaining -lt 4GB) { throw 'the phone has less than 4 GB free in Windows' }; Say 'copying the drivers to the phone ...'
+        # a repair before this one did not come to its end: how far it was
+        if ((Test-Path "$w\f6woa\repair_round.txt") -and (Test-Path "$w\f6woa\update.log")) { Say 'the repair before this one ended like this:'; Get-Content "$w\f6woa\update.log" -Tail 12 -Encoding UTF8 | ForEach-Object { Say "   $_" } }
         robocopy.exe $kit "$w\f6woa\new" /MIR /XF install.log /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw 'copying the kit failed' }; Remove-Item "$w\f6woa\repair_round.txt" -Force -ErrorAction SilentlyContinue
         # what Windows kept for waking up (hibernation, Fast Startup) does not fit any more: it has to start fresh
-        if (Test-Path "$w\hiberfil.sys") { Remove-Item "$w\hiberfil.sys" -Force }
+        if (Test-Path "$w\hiberfil.sys") {      # only Windows itself may delete it, so it has to be taken over first
+            takeown.exe /F "$w\hiberfil.sys" /A | Out-Null; icacls.exe "$w\hiberfil.sys" /grant '*S-1-5-32-544:F' /Q | Out-Null; Remove-Item "$w\hiberfil.sys" -Force
+        }
     } else {
         foreach ($d in 'drivers', 'setup') { robocopy.exe "$kit\$d" "$w\f6woa\$d" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw "copying $d failed" } }
     }; $global:LASTEXITCODE = 0
@@ -133,8 +146,8 @@ try {
     if ($Repair) {
         Say 'NOW: hold Power for about 10 seconds until the phone restarts, and keep holding Volume Down until fastboot appears'; $sw = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep 5
         while ($phone -and (Invoke-Fastboot 'devices') -notmatch 'fastboot') { if ($sw.Elapsed.TotalMinutes -gt 10) { Say 'ALL STEPS DONE. The phone did not come to fastboot. Start it as always, the repair goes on by itself in Windows.'; exit 0 }; Start-Sleep 1 }
-        if ($phone) { $r = Invoke-Fastboot "boot `"$kit\boot.img`""; if ($r -match 'FAILED') { throw "fastboot: $r" } }
-        Say 'ALL STEPS DONE. Windows starts on the phone now, puts the drivers in and restarts twice by itself. Leave it alone for about 10 minutes.'; exit 0
+        if ($phone) { Start-Repaired }
+        Say 'ALL STEPS DONE. Windows starts on the phone now, puts the drivers in and restarts once or twice by itself. The phone shows each step.'; exit 0
     }
     Say 'ALL STEPS DONE. On the phone: hold Power for about 10 seconds until it restarts, and hold Volume Down to get into fastboot.'
     Say 'Next step: setup\make_permanent.ps1. Then the phone starts Windows by itself and sets itself up; it restarts several times.'

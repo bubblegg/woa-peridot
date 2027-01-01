@@ -224,7 +224,7 @@ function Start-Update {
     if (-not $can) { return }; if (Test-Place) { Set-Note (Test-Place) '#7A2A2A'; return }; $todo = @($plan | Where-Object Todo | ForEach-Object Name); $q = Test-Parts
     if ($q -and -not (Confirm-It "This PC does not have all parts for building drivers yet ($q). They are downloaded now, up to 2.8 GB, from Microsoft, LLVM, Git, Qualcomm's drivers and Dell. By downloading you accept the terms of the makers.`n`nDownload them?")) { return }
     $fix = [bool]$ui.Fix.IsChecked; if (-not $fix -and $shared.Phone -in 'fastboot', 'recovery') { Set-Note 'Start Windows on the phone first: the update is installed there. Windows does not start? Then tick "Repair".' '#7A4A12'; return }
-    if ($fix -and $shared.Phone -notin 'fastboot', 'recovery') { Set-Note 'Bring the phone to fastboot (hold Volume Down while it starts) or to the recovery first.' '#7A4A12'; return }
+    if ($fix -and $shared.Phone -notin 'fastboot', 'recovery', 'none') { Set-Note 'Bring the phone to fastboot (hold Volume Down while it starts) or to the recovery first.' '#7A4A12'; return }
     if ($fix -and -not (Confirm-It "This replaces the drivers, their settings and the start files of the phone's Windows. Windows itself, programs, files and accounts stay. What was still open on the phone is lost.`n`nRepair the phone?")) { return }
     New-Item -ItemType Directory -Force "$work\update" | Out-Null
     $c = @("$ps installer\prepare.ps1"); if ($q) { $c += "`"$py`" -I build\get.py --yes", "$ps build\make_cert.ps1" }
@@ -233,13 +233,15 @@ function Start-Update {
     Start-Job1 u_update $c
 }
 function Complete-Update([string]$id, [bool]$ok, [string]$text) {
-    if ($id -in 'u_look', 'u_update') { $script:phone = if (Test-Path $repFile) { try { [IO.File]::ReadAllText($repFile) | ConvertFrom-Json } catch { $null } } }; $all = $ui.Log.Text
+    if ($id -in 'u_look', 'u_update', 'u_follow') { $script:phone = if (Test-Path $repFile) { try { [IO.File]::ReadAllText($repFile) | ConvertFrom-Json } catch { $null } } }; $all = $ui.Log.Text
     if ($id -eq 'u_get' -and $ok -and $all -match 'NEW VERSION READY') { Start-Process "$repo\Install.cmd" -ArgumentList "-Open $tab -Fresh" -WindowStyle Hidden; $win.Close(); return }
     # building needs your own account (the certificate is there), writing to the phone's storage needs the administrator
-    if ($id -eq 'u_kit' -and $ok) { Start-Job1 u_fix @("$ps `"$ukit\setup\install.ps1`" -Repair -Yes -Fastboot `"$(Get-Tool fastboot)`" -Adb `"$(Get-Tool adb)`"", "rmdir /s /q `"$ukit`"") -Admin; return }
+    if ($id -eq 'u_kit' -and $ok) { Start-Job1 u_fix @("$ps `"$ukit\setup\install.ps1`" -Repair -Yes -Fastboot `"$(Get-Tool fastboot)`" -Adb `"$(Get-Tool adb)`" -Backup `"$($S.Backup)`"") -Admin; return }
+    # from here on the phone works alone; the window goes on showing what it does
+    if ($id -eq 'u_fix' -and $ok) { Start-Job1 u_follow @("$ps installer\phone.ps1 -Follow `"$ukit`" -Read `"$repFile`"", "rmdir /s /q `"$ukit`""); Set-Note 'The phone goes on by itself and restarts once or twice. Leave it alone and the cable in; this window shows how far it is.'; return }
     if ($id -eq 'u_net') { $script:look = $(if ($ok) { 'ok' } else { 'failed' }) }
     Show-Page; if (-not $ok) { if ($needCompiler -and $id -in 'u_update', 'u_kit') { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, you accept Microsoft's licence with it), then try again." '#8A5A00' } else { $m = [regex]::Matches($all, '(?m)^(?:STOP|\S+ STOPPED): (.+)$'); Set-Note $(if ($m.Count) { $m[$m.Count - 1].Groups[1].Value.Trim() } else { 'That did not work. The last lines below say why. You can try again.' }) '#7A2A2A' } }
-    elseif ($id -eq 'u_fix') { $ui.Fix.IsChecked = $false; Show-Page; Set-Note 'The PC''s part is done. The phone goes on by itself and restarts twice; leave it alone for about 10 minutes. Afterwards "Look at the phone" shows whether everything is in.' '#1F4D36' }
+    elseif ($id -eq 'u_follow') { $ui.Fix.IsChecked = $false; Show-Page; Set-Note 'Repaired. The phone has checked itself, everything is right.' '#1F4D36' }
     elseif ($id -eq 'u_update') { Set-Note 'Updated. The phone has checked itself, everything is right.' '#1F4D36' }
     elseif ($id -eq 'u_net') { $n = Get-Version "$work\newest.md"; if ($n -gt (Get-Version "$repo\CHANGES.md")) { Set-Note "Version $n is there. What is new stands below; `"Get the new version`" brings it into this folder." '#8A5A00' } else { Set-Note 'You have the newest version.' '#1F4D36' } }
 }
