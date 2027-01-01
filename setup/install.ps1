@@ -21,10 +21,22 @@ function Find-Phone {
     }
     if (@($r).Count -gt 1) { throw 'two phones are connected, please unplug one' }; $r
 }
-function Get-Letter($part) {
-    $part = Get-Partition -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber
-    if ($part.DriveLetter -and [int]$part.DriveLetter) { return "$($part.DriveLetter):" }
-    $l = [char[]](80..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -First 1; $part | Add-PartitionAccessPath -AccessPath "$($l):\"; "$($l):"
+# While Windows takes in the phone's storage, the numbers of the disk and of its partitions can still change, and partitions come and go for a moment. So nothing is looked up by a number
+# from before: every time the phone is searched anew and must have the same two partitions, at the same place and of the same size
+function Test-Same($a, $b) { $a -and $b -and $a.Esp.Offset -eq $b.Esp.Offset -and $a.Esp.Size -eq $b.Esp.Size -and $a.Win.Offset -eq $b.Win.Offset -and $a.Win.Size -eq $b.Win.Size }
+function Get-Part([ValidateSet('Esp', 'Win')][string]$which, [int]$tries = 45) {
+    for ($i = 0; $i -lt $tries; $i++) { $now = Find-Phone; if (Test-Same $now $phone) { return $now.$which }; if ($i % 5 -eq 4) { Update-HostStorageCache -ErrorAction SilentlyContinue }; Start-Sleep 1 }
+    throw 'the PC lost the phone''s storage. Use another USB port or cable, straight at the PC, and try again'
+}
+function Wait-Settled {      # the same answer three times in a row
+    $last = $null; $same = 0; for ($i = 0; $i -lt 60; $i++) { $now = Find-Phone; if (Test-Same $now $last) { $same++ } else { $same = 0 }; if ($same -ge 2) { return $now }; $last = $now; Start-Sleep 1 }
+    throw 'the phone''s storage keeps coming and going. Use another USB port or cable, straight at the PC, and try again'
+}
+function Get-Letter([string]$which) {
+    for ($try = 1; ; $try++) {
+        $part = Get-Part $which; if ($part.DriveLetter -and [int]$part.DriveLetter) { return "$($part.DriveLetter):" }
+        try { $l = [char[]](80..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -First 1; $part | Add-PartitionAccessPath -AccessPath "$($l):\" -ErrorAction Stop } catch { if ($try -ge 15) { throw } }; Start-Sleep 1
+    }
 }
 function Invoke-Step([string]$what, [scriptblock]$do) { & $do | Out-Null; if ($LASTEXITCODE) { throw "$what failed ($LASTEXITCODE)" } }
 # the settings (registry) of the phone's Windows, opened here under a name of their own
@@ -87,15 +99,17 @@ try {
             }
             $phone = Find-Phone
         }
-        Start-Sleep 3; Say "phone found: disk $($phone.Disk) '$($phone.Name)', Windows partition $([math]::Round($phone.Win.Size / 1GB)) GB"
+        $phone = Wait-Settled; Say "phone found: disk $($phone.Disk) '$($phone.Name)', Windows partition $([math]::Round($phone.Win.Size / 1GB)) GB"
         if (-not $stays) {
-            $w = Get-Letter $phone.Win; $x = @(Get-ChildItem "$w\" -Force -ErrorAction SilentlyContinue | Where-Object Name -notin '$RECYCLE.BIN', 'System Volume Information')
+            $w = Get-Letter Win; $x = @(Get-ChildItem "$w\" -Force -ErrorAction SilentlyContinue | Where-Object Name -notin '$RECYCLE.BIN', 'System Volume Information')
             if ($x.Count -and -not $Yes -and (Read-Host "The Windows partition of the phone is NOT empty ($(($x | Select-Object -First 4).Name -join ', ')). Type ERASE to delete everything on it") -cne 'ERASE') { throw 'stopped, nothing was changed' }
-            Get-Partition -DiskNumber $phone.Disk -PartitionNumber $phone.Win.PartitionNumber | Format-Volume -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel 'Windows' -Confirm:$false | Out-Null
+            Get-Part Win | Format-Volume -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel 'Windows' -Confirm:$false | Out-Null
             Say 'Windows partition formatted'
         }
-        $w = Get-Letter $phone.Win; $e = Get-Letter $phone.Esp
+        $w = Get-Letter Win; $e = Get-Letter Esp
         # partition.ps1 formatted the start partition in the recovery (not here, so that it does not depend on the PC)
+        # a drive with a letter is not always readable at once
+        for ($i = 0; $i -lt 30 -and ((Get-Volume -DriveLetter $e[0] -ErrorAction SilentlyContinue).FileSystemType -ne 'FAT32' -or ($stays -and -not (Test-Path "$w\Windows\System32\ntoskrnl.exe"))); $i++) { Start-Sleep 1 }
         if ((Get-Volume -DriveLetter $e[0]).FileSystemType -ne 'FAT32') { throw 'the start partition is not formatted. Run partition\partition.ps1 first' }
         if (-not $stays -and (Test-Path "$e\EFI")) { Remove-Item "$e\EFI" -Recurse -Force }
     }
@@ -146,7 +160,7 @@ try {
     foreach ($o in 'testsigning on', 'nointegritychecks on', 'recoveryenabled no', 'bootstatuspolicy ignoreallfailures') { $k = $o.Split(' '); Invoke-Step "start setting $o" { bcdedit.exe /store $bcd /set '{default}' $k[0] $k[1] } }
     foreach ($f in "$e\EFI\Boot\bootaa64.efi", "$e\EFI\Microsoft\Boot\bootmgfw.efi", "$w\Windows\System32\winload.efi", "$w\f6woa\setup\phone_setup.ps1") { if (-not (Test-Path $f)) { throw "$f is missing" } }
     foreach ($q in $w, $e) { Write-VolumeCache $q[0] }
-    if ($phone) { foreach ($q in $phone.Esp, $phone.Win) { $q = Get-Partition -DiskNumber $phone.Disk -PartitionNumber $q.PartitionNumber; foreach ($a in @($q.AccessPaths | Where-Object { $_ -match '^[A-Z]:\\$' })) { $q | Remove-PartitionAccessPath -AccessPath $a } } }
+    if ($phone) { foreach ($q in 'Esp', 'Win') { $q = Get-Part $q; foreach ($a in @($q.AccessPaths | Where-Object { $_ -match '^[A-Z]:\\$' })) { $q | Remove-PartitionAccessPath -AccessPath $a } } }
     if ($Repair) {
         Say 'NOW: hold Power for about 10 seconds until the phone restarts, and keep holding Volume Down until fastboot appears'; $sw = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep 5
         while ($phone -and (Invoke-Fastboot 'devices') -notmatch 'fastboot') { if ($sw.Elapsed.TotalMinutes -gt 10) { Say 'ALL STEPS DONE. The phone did not come to fastboot. Start it as always, the repair goes on by itself in Windows.'; exit 0 }; Start-Sleep 1 }

@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.10
+- **Copying and repairing find the phone's storage more safely.** While the PC took in the phone's many partitions, their numbers could still change, and the repair stopped with
+  `No MSFT_Partition objects found`. The two partitions are now found by their place and size every time, and the installer waits until the storage has settled.
+
 ## 2027.1.9
 - **Phones whose Android ran from system b.** Android has two systems, a and b, in the same space. The kit builder always read the table of system a. If system b was in use,
   that table is outdated, and building ended with `unpack_from requires a buffer`. Now the system in use is read, and only one that can be read completely is taken.
