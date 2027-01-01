@@ -83,6 +83,11 @@ function Show-Space {
     $ui.SpaceNote.Text = $(if ($keep) { 'Android starts empty, like a new phone. One of the two starts by itself; to change over you need the PC for now.' } elseif ($only) { 'Puts the original layout back. Android starts empty, like a new phone.' } else { 'Android does not start any more. If you want it back later, come here again and choose "Remove Windows".' })
 }
 function Set-Note([string]$t, [string]$c = '#262C36') { $ui.Note.Text = $t; $ui.NoteB.Background = Get-Color $c; $ui.NoteB.Visibility = $(if ($t) { 'Visible' } else { 'Collapsed' }) }
+# The build tools of the start image cannot work in a folder with a space in its path, and need about 190 characters below it (Windows stops at 260)
+function Test-Place {
+    if ($repo -notmatch '^[A-Za-z]:[\\A-Za-z0-9._+-]*$') { $w = 'has a space or a special character in its path' } elseif ($repo.Length -gt 60) { $w = 'lies too deep' } else { return '' }
+    "Please move this folder first. It $w, and the build tools cannot work there:`n$repo`n`nA good place is $($repo.Substring(0, 3))F6. Close this window, move the folder, and open Install.cmd there."
+}
 # Is the result of a step really there? Empty text = yes, otherwise what is missing. "It worked once" is not enough: folders get moved, files deleted, another phone connected
 $need = 'boot_a', 'boot_b', 'vendor_boot_a', 'recovery_a', 'persist', 'modemst1', 'modemst2', 'fsg', 'fsc', 'super', 'modem_a', 'dsp_a', 'bluetooth_a', 'gpt_sda_first1M', 'gpt_sda_last1M'
 function Test-Parts {
@@ -120,6 +125,7 @@ function Show-Page {
     $ui.Side.Visibility = $(if ($p.Id -in 'room', 'backup' -or ($p.Id -eq 'files' -and $needCompiler)) { 'Visible' } else { 'Collapsed' }); $ui.Side.Content = $(if ($p.Id -eq 'files') { 'Install the compiler' } else { 'Start the recovery' }); $ui.Have.Visibility = $(if ($p.Id -eq 'backup') { 'Visible' } else { 'Collapsed' }); $ui.Next.Visibility = $(if ($cur -lt $steps.Count - 1) { 'Visible' } else { 'Collapsed' })
     if ($p.Id -eq 'room') { $ui.Only.Visibility = $(if (Test-Path "$($S.Backup)\new_table\plan.txt") { 'Visible' } else { 'Collapsed' }); $script:total = [int](Get-Total); if ($total -ge 88) { $v = $ui.Size.Value; $ui.Size.Minimum = 64; $ui.Size.Maximum = $total - 25; if ($v -lt 64) { $ui.Size.Value = [math]::Round($total / 2) } }; Show-Space }
     foreach ($b in 'Go', 'Side', 'Have') { $ui[$b].IsEnabled = -not $job }; $ui.Next.IsEnabled = -not $job -and (Test-Done $cur)
+    if ($p.Id -eq 'files' -and (Test-Place)) { $ui.Go.IsEnabled = $false; $ui.Next.IsEnabled = $false; Set-Note (Test-Place) '#7A2A2A'; Show-Steps; return }
     if (Test-Done $cur) { Set-Note 'Done.' '#1F4D36' } elseif ($why[$p.Id] -ne 'open') { Set-Note "This step has to be done again: $($why[$p.Id])." '#8A5A00' } else { Set-Note '' }; Show-Steps
 }
 
@@ -206,7 +212,7 @@ function Show-Update {
     if ($phone -and -not $can -and -not $b) { Set-Note 'The phone is up to date.' '#1F4D36' } elseif ($phone -and $b) { Set-Note 'Choose the backup of this phone first. The update is built with its keys.' '#8A5A00' } else { Set-Note '' }; Show-Steps
 }
 function Start-Update {
-    if (-not $can) { return }; $todo = @($plan | Where-Object Todo | ForEach-Object Name); $q = Test-Parts
+    if (-not $can) { return }; if (Test-Place) { Set-Note (Test-Place) '#7A2A2A'; return }; $todo = @($plan | Where-Object Todo | ForEach-Object Name); $q = Test-Parts
     if ($q -and -not (Confirm-It "This PC does not have all parts for building drivers yet ($q). They are downloaded now, up to 2.8 GB, from Microsoft, LLVM, Git, Qualcomm's drivers and Dell. By downloading you accept the terms of the makers.`n`nDownload them?")) { return }
     if ($shared.Phone -in 'fastboot', 'recovery') { Set-Note 'Start Windows on the phone first: the update is installed there.' '#7A4A12'; return }
     New-Item -ItemType Directory -Force "$work\update" | Out-Null

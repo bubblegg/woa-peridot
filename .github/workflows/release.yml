@@ -1,0 +1,32 @@
+# A tag like v2027.1.3 makes a release: the whole project as one ZIP, with what is new from CHANGES.md
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: pack and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          newest="$(grep -m1 -oE '^## [0-9.]+' CHANGES.md | cut -c4-)"
+          [ "$version" = "$newest" ] || { echo "the tag says $version, CHANGES.md says $newest"; exit 1; }
+          git archive --format=zip --prefix=F6-Windows-Installer/ -o F6-Windows-Installer.zip HEAD
+          cat > notes.md <<'END'
+          **Download `F6-Windows-Installer.zip` below**, unpack it into a folder with a short path and without spaces, for example `C:\F6`, and open `Install.cmd`.
+
+          Already have this Windows on your phone? Use the tab *Update* there: Windows, programs and files stay.
+
+          A new installation deletes everything on the phone. What you need and how it goes: [the page of the project](https://github.com/bubblegg/woa-peridot#easy-install).
+
+          ## What is new
+          END
+          awk -v v="$version" '$0 == "## " v { on = 1; next } /^## / { on = 0 } on' CHANGES.md >> notes.md
+          gh release create "$GITHUB_REF_NAME" F6-Windows-Installer.zip --title "Windows installer $version" --notes-file notes.md --latest

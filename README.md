@@ -1,15 +1,47 @@
-# Windows 11 on the Poco F6 (peridot, Snapdragon 8s Gen 3 / SM8635)
+# Windows 11 on the Poco F6
 
-Sources, patches and scripts for a complete Windows on ARM (WoA) setup on the Xiaomi Poco F6: start image, drivers, installer.
+A full Windows 11 on ARM for the Xiaomi Poco F6 (peridot, Snapdragon 8s Gen 3), with an installer that leads you through all of it.
 
-**There are no ready files to download here.** Many parts belong to Qualcomm, Xiaomi and Microsoft, and we may not pass them on. This
-repository holds our own code and small patches. One command fetches the official parts, checks them, takes your phone's own
-firmware out of your backup, and builds a *kit* that fits your phone.
+<p align="center">
+  <a href="https://github.com/bubblegg/woa-peridot/releases/latest/download/F6-Windows-Installer.zip"><img src="https://img.shields.io/badge/Download%20the%20installer-2F6FED?style=for-the-badge" alt="Download the installer" height="44"></a><br>
+  <a href="https://github.com/bubblegg/woa-peridot/releases/latest">What is new</a> &nbsp;·&nbsp; <a href="#easy-install">Easy install</a> &nbsp;·&nbsp; <a href="#update">Update</a> &nbsp;·&nbsp; <a href="#what-works-and-what-does-not">What works</a>
+</p>
+
+<p align="center"><img src="docs/pictures/install.png" alt="The installer window: seven steps on the left, here the choice of how much space Windows gets" width="760"></p>
 
 > [!WARNING]
-> This is a hobby port. **It deletes everything on the phone, and Android is gone until you undo it.** You need an unlocked bootloader. Windows
-> runs with test signing on, which weakens its protection against malicious drivers. Everything was developed on **one phone**, and
-> **nobody has installed it on a second one yet.** Please read [docs/STATUS.md](docs/STATUS.md) first.
+> This is a hobby port. **Installing deletes everything on the phone.** Everything was developed on **one phone**, and **nobody has installed it on a second
+> one yet.** Windows runs with test signing on, which weakens its protection against malicious drivers. **Never lock the bootloader again** while Windows is on the phone.
+
+## Easy install
+**You need**
+- a Poco F6 with an **unlocked bootloader** and a custom recovery ([OrangeFox](https://orangefox.download) or TWRP for peridot)
+- a PC with Windows 11 (x64), 30 GB of free space and a USB data cable
+- the **Windows 11 ARM64 image** from [Microsoft](https://www.microsoft.com/software-download/windows11arm64), version 26H2 or newer
+
+**Then**
+1. **[Download the installer](https://github.com/bubblegg/woa-peridot/releases/latest/download/F6-Windows-Installer.zip)** and unpack it into a folder with a short path and without spaces, for example `C:\F6`.
+2. Open **`Install.cmd`**. Windows may warn you, because the file is not signed: *More info*, *Run anyway*.
+3. Choose the Windows image and follow the seven steps.
+
+| Step | What the window does |
+| --- | --- |
+| 1. Get ready | fetches `adb`, `fastboot` and its other tools |
+| 2. Back up the phone | saves the phone's own firmware and calibration, about 11 GB. You have a backup already? Use that one |
+| 3. Get the parts | downloads the official drivers and compilers, about 2.8 GB, and checks every file |
+| 4. Build your kit | makes drivers and a start image that fit your phone |
+| 5. Make room | you choose: share the space with Android, or give Windows everything |
+| 6. Copy Windows | 10 to 30 minutes |
+| 7. Install Windows | the phone sets itself up in about 10 minutes and says `DONE` |
+
+A step opens only when everything before it is really done, and the window asks before it deletes anything. You want to do it by hand, or something went wrong?
+[INSTALL](docs/INSTALL.md) has every step with its commands, help for problems, and the way back to Android.
+
+## Update
+Windows is on the phone already? Open `Install.cmd` and choose the tab **Update**. It shows what your phone has, looks for a newer version here, and brings only what
+changed. Windows, your programs and your files stay, and the phone restarts once. Your installer has no such tab? [Do this once](docs/INSTALL.md#updates).
+
+<p align="center"><img src="docs/pictures/update.png" alt="The tab Update: the drivers on the phone next to those of this version" width="760"></p>
 
 ## What works and what does not
 ✅ works, ⚠️ works partly, ❌ does not work, ❔ not tried
@@ -37,17 +69,10 @@ firmware out of your backup, and builds a *kit* that fits your phone.
 
 The full table and what was tested: [docs/STATUS.md](docs/STATUS.md).
 
-## How it goes
-1. Unlock the bootloader and install a custom recovery (OrangeFox or TWRP for peridot).
-2. Get a Windows 11 ARM64 image, version 26H2 or newer.
-3. Download this repository into a folder with a short path and at least 30 GB of space, and open **`Install.cmd`**.
-
-The window leads through seven steps: it fetches its tools and the official drivers, backs your phone up, takes the firmware out of that backup, builds your
-kit, lets you **choose how much space Windows gets** (or remove Android), and installs Windows. It asks before it deletes anything.
-
-Already installed? The tab **Update** shows what your phone has, looks for a newer version here, and brings only what changed. Windows, programs and files stay.
-
-Everything can be done by hand too: [INSTALL](docs/INSTALL.md) and [BUILD](docs/BUILD.md) describe the same steps with their commands.
+## Why does it build a kit instead of offering ready files?
+Many parts belong to Qualcomm, Xiaomi and Microsoft, and we may not pass them on. So the installer holds only our own code and small patches. It fetches the
+official parts from their makers, checks them, and takes your phone's own firmware out of your backup. The kit fits only your phone: never give it to anybody.
+[BUILD](docs/BUILD.md) describes this part.
 
 ## What is in here
 | Folder | Content |

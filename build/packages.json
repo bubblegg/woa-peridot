@@ -15,7 +15,7 @@
     {"name": "f6wpss", "stage": 2, "version": "1.0.0.6", "source": "b9ad23cf9e23f9eb", "kind": "settings", "what": "settings of the Wi-Fi processor; must be in the store before qcsubsys7280"},
     {"name": "qcsubsys7280", "stage": 2, "version": "2.0.4056.4400", "kind": "official", "what": "Wi-Fi processor"},
     {"name": "f6wlan", "stage": 2, "version": "1.0.4056.4405", "source": "8b3272621f2cd15c", "kind": "settings", "what": "Wi-Fi: address, board file, country"},
-    {"name": "f6urs", "stage": 2, "version": "1.0.0.0", "source": "8bc399f460f850d6", "kind": "settings", "what": "USB controller: may be host or device, as the port driver says"},
+    {"name": "f6urs", "stage": 2, "version": "1.0.0.0", "source": "8bc399f460f850d6", "kind": "settings", "what": "USB controller: PC or device role"},
     {"name": "f6pmgl", "stage": 2, "version": "1.1.0.8", "source": "1a118156e1c96e01", "kind": "own", "what": "USB-C port, charging, battery"},
     {"name": "f6touch", "stage": 2, "version": "1.1.0.0", "source": "987575987126d929", "kind": "own", "what": "touch screen"},
     {"name": "f6btn", "stage": 2, "version": "1.1.0.0", "source": "6e7fcdd29a24e361", "kind": "own", "what": "buttons"},

@@ -11,7 +11,8 @@
 [platform-tools](https://developer.android.com/tools/releases/platform-tools) (`adb`, `fastboot`), a custom recovery for peridot, and a
 **Windows 11 ARM64 image, version 26H2 (build 26300 or newer)**. Older versions do not work with the graphics driver.
 
-**The easy way is `Install.cmd`**, a window that does all of this. A step opens only when everything before it is really done. The steps below are the same by hand.
+**The easy way is the installer**, a window that does all of this: [download it](https://github.com/bubblegg/woa-peridot/releases/latest/download/F6-Windows-Installer.zip),
+unpack it into a folder with a short path and without spaces, for example `C:\F6`, and open `Install.cmd`. A step opens only when everything before it is really done. The steps below are the same by hand.
 
 `installer\prepare.ps1` puts `adb` and `fastboot` into `work\platform-tools`. Put that folder into your PATH, or name the programs with `-Adb` and `-Fastboot`.
 
@@ -108,7 +109,10 @@ Only the first step was used here. The undo step was tested on files, not on a p
 version restores everything. Do not let its tool lock the bootloader (`clean all`, not `clean all and lock`).
 
 ## Updates
-Windows, your programs and your files stay. Open `Install.cmd` and choose the tab **Update**:
+Windows, your programs and your files stay. Open `Install.cmd` and choose the tab **Update**.
+
+**No such tab?** Then your installer is older than 2027.1.2. Download the new one once, and copy everything in it over your old folder. Do not delete the
+folder `work` or your backup in it: they hold your certificate, and the backup of your phone that nobody can replace. From then on the tab does it:
 
 1. **Look on GitHub** asks for a newer version and shows what is new. *Get the new version* brings it into this folder; your backup, certificate and parts stay.
    (In a clone made with git it runs `git pull`.)
