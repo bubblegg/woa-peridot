@@ -15,7 +15,7 @@
     {"name": "qcsubsys7280", "stage": 2, "version": "2.0.4056.4400", "kind": "official", "what": "Wi-Fi processor"},
     {"name": "f6wlan", "stage": 2, "version": "1.0.4056.4405", "kind": "settings", "what": "Wi-Fi: address, board file, country"},
     {"name": "f6urs", "stage": 2, "version": "1.0.0.0", "kind": "settings", "what": "USB controller: may be host or device, as the port driver says"},
-    {"name": "f6pmgl", "stage": 2, "version": "1.1.0.6", "kind": "own", "what": "USB-C port, charging, battery"},
+    {"name": "f6pmgl", "stage": 2, "version": "1.1.0.8", "kind": "own", "what": "USB-C port, charging, battery"},
     {"name": "f6touch", "stage": 2, "version": "1.1.0.0", "kind": "own", "what": "touch screen"},
     {"name": "f6btn", "stage": 2, "version": "1.1.0.0", "kind": "own", "what": "buttons"},
     {"name": "f6tsens", "stage": 2, "version": "1.0.0.3", "kind": "own", "what": "temperature protection"},

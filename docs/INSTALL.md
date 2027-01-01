@@ -109,5 +109,6 @@ version restores everything. Do not let its tool lock the bootloader (`clean all
 
 ## Updates of this project
 Build a new kit. Copy its `drivers` and `setup` folders over `C:\f6woa` and install the packages that changed with
-`pnputil /add-driver <inf> /install`, then restart. **Exception:** never do that with the graphics driver while Windows runs normally, the phone can hang; there
+`pnputil /add-driver <inf> /install`. Run `setup\file_transfer.ps1` as administrator too: it puts the new file transfer program in place,
+and that one and the driver `f6pmgl` belong together. Then restart. **Exception:** never do that with the graphics driver while Windows runs normally, the phone can hang; there
 is no convenient way for it yet. A new `boot.img` is written with `setup\update_boot.ps1`, in Windows on the phone.

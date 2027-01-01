@@ -144,19 +144,23 @@ namespace F6Files
         }
     }
 
-    /// <summary>Pulls the USB cable without touching it. This is not a request to Windows' driver for one function (that one, 0x22C030, is answered with "ok" and does nothing) but "connect again" to the USB
-    /// controller itself (ufx01000.sys). It takes the phone off the bus, and the phone comes back only when a UsbLink is opened again. No administrator rights needed.</summary>
+    /// <summary>Pulls the USB cable without touching it: as long as this program holds the interface "OffBus" of our port driver (f6pmgl) open, the driver tells Windows that the PC is gone.
+    /// Windows then puts its USB drivers away in the normal order, and all that follows (standby, hibernation) works as without a cable. No administrator rights needed.
+    /// Not "connect again" (0x2AC11C) to the controller, as first tried: in hibernation Windows' driver then waits for a disconnection that is already over, until Windows crashes (0x9F, 1 Jan 2027).</summary>
     public static class Cable
     {
-        static readonly Guid Controller = new Guid("1b0444ed-41e4-4900-8136-72af43109a37"); const uint Again = 0x2AC11C;
+        static readonly Guid OffBus = new Guid("7f1d9a52-3c0e-4d6b-9e27-f6f11e500002"); static SafeFileHandle hold;
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
-        [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr ib, int il, IntPtr ob, int ol, out int ret, IntPtr ov);
 
         /// <summary>Asleep nothing on the phone answers the PC, and a question of the PC without an answer can lock the USB controller up until the phone restarts (seen on 30 Dec 2026).</summary>
         public static string Pull()
         {
-            string path = UsbLink.Find(Controller); if (path == null) return "no controller"; int n;
-            using (SafeFileHandle h = CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) return !h.IsInvalid && DeviceIoControl(h, Again, IntPtr.Zero, 0, IntPtr.Zero, 0, out n, IntPtr.Zero) ? "ok" : "error " + Marshal.GetLastWin32Error();
+            Back(); string path = UsbLink.Find(OffBus); if (path == null) return "no port driver";
+            SafeFileHandle h = CreateFile(path, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (h.IsInvalid) return "error " + Marshal.GetLastWin32Error();
+            hold = h; return "ok";
         }
+
+        /// <summary>The cable is back in.</summary>
+        public static void Back() { SafeFileHandle h = hold; hold = null; if (h != null) h.Dispose(); }
     }
 }

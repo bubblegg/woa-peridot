@@ -128,12 +128,13 @@ typedef struct dev_ctx {
     UCMCONNECTOR connector;
     role_t role, want;               /* reported to Windows / read from the port */
     BOOLEAN want_known, woke;
+    volatile LONG off_bus;           /* open handles to the interface "OffBus": no device role as long as there is one */
     UCM_TYPEC_CURRENT adv;
     UCM_CHARGING_STATE chg;
     ULONGLONG slow_since;            /* 0 = the supply is not weak */
     volatile LONG swap_to;           /* role Windows asked for, 0 = none */
     ULONGLONG started, vbus_until;
-    volatile UCHAR *gcc, *qs, *dwc;
+    volatile UCHAR *gcc, *qs, *dwc, *phy, *phy_bcr;
 
     /* battery */
     PVOID batt_class;
@@ -214,6 +215,8 @@ VOID port_unmap(dev_ctx_t* c);
 VOID port_read(dev_ctx_t* c);
 BOOLEAN port_apply(dev_ctx_t* c);                      /* TRUE = the device is going away */
 VOID port_detach(dev_ctx_t* c);
+VOID port_files(PWDFDEVICE_INIT init);                 /* before the device is made */
+NTSTATUS port_interface(dev_ctx_t* c);
 VOID port_swap(dev_ctx_t* c);
 BOOLEAN port_take_host(dev_ctx_t* c);                  /* data role host; port_apply tells Windows */
 VOID port_power(dev_ctx_t* c);

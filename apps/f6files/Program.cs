@@ -91,8 +91,9 @@ namespace F6Files
         void Power(string what, int value)
         {
             if (server.Trace != null) Log(what + " = " + value); bool off = what == "power" && value == 4, on = what == "screen" && value != 0; if (off == on || off == asleep) return; asleep = off;
-            if (!off) { Log("awake"); change.Set(); return; }
-            UsbLink l = link; string s = Cable.Pull(); if (l != null) l.Leave(); Log("the phone falls asleep: " + s);
+            if (!off) { Cable.Back(); Log("awake"); change.Set(); return; }
+            UsbLink l = link; string s = Cable.Pull(); if (l != null) l.Leave(); for (int i = 0; i < 20 && link != null; i++) Thread.Sleep(50);     // let go of the USB device before everything stands still
+            Log("the phone falls asleep: " + s + (link == null ? "" : ", USB device still open"));
         }
         void Work()
         {

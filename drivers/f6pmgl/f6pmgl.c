@@ -1527,6 +1527,7 @@ NTSTATUS evt_add(WDFDRIVER drv, PWDFDEVICE_INIT init)
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &pnp);
     st = battery_init(init);
     if (!NT_SUCCESS(st)) return st;
+    port_files(init);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&a, dev_ctx_t);
     st = WdfDeviceCreate(&init, &a, &dev);
     if (!NT_SUCCESS(st)) return st;
@@ -1542,6 +1543,8 @@ NTSTATUS evt_add(WDFDRIVER drv, PWDFDEVICE_INIT init)
     st = WdfWaitLockCreate(&a, &c->dev_lock);
     if (!NT_SUCCESS(st)) return st;
     KeInitializeEvent(&c->dev_done, NotificationEvent, FALSE);
+    st = port_interface(c);
+    if (!NT_SUCCESS(st)) return st;
     UCM_MANAGER_CONFIG_INIT(&ucm);
     return UcmInitializeDevice(dev, &ucm);
 }

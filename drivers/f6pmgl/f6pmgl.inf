@@ -5,7 +5,7 @@ Class       = UCM
 ClassGuid   = {e6f1aa1c-7f3b-4473-b2e8-c97d8ac71d53}
 Provider    = %Mfg%
 CatalogFile = f6pmgl.cat
-DriverVer   = 12/28/2026,1.1.0.6
+DriverVer   = 12/28/2026,1.1.0.8
 PnpLockdown = 1
 
 [DestinationDirs]

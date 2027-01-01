@@ -10,7 +10,7 @@ State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, fi
 | Internal storage |  | ✅ |
 | Display | 1220 x 2712, 60 and 120 Hz, brightness, off and on. The rate does not lower itself when nothing moves | ✅ |
 | Touchscreen | the touch keyboard comes up when a text field is tapped | ✅ |
-| GPU | Adreno 735: Direct3D 11 and 12, Vulkan and OpenCL for ARM64, x64 and 32-bit programs, up to 1100 MHz. Under lasting load heat sets the limit (835 to 950 MHz seen) | ✅ |
+| GPU | Adreno 735: Direct3D 11 and 12 for ARM64, x64 and 32-bit programs. Vulkan and OpenCL for ARM64 and x64 programs only, Qualcomm's driver has no 32-bit version of them. Up to 1100 MHz. Under lasting load heat sets the limit (835 to 950 MHz seen) | ✅ |
 | Ray tracing | not in Direct3D 12. Vulkan offers it, but gives wrong pictures: do not use it | ❌ |
 | OpenGL | not in the driver. Microsoft's compatibility pack from the Store has not been tried | ❌ |
 | Video | decoding of H.264, HEVC, VP9 and AV1, encoding of H.264 and HEVC | ✅ |
@@ -46,7 +46,7 @@ State of 31 December 2026. Everything here was seen on **one** phone: 512 GB, fi
 | **A complete installation with the window** | **yes, once**, on 29 December 2026: from an empty folder to a finished Windows, on that same phone, Android removed. It started with a backup made earlier |
 | The kit builder | yes: from an empty folder it makes the same packages and the same start image as on that phone (but for dates and signatures) |
 | Fetch tool | tools, Git, the graphics driver and Mu-Silicium downloaded for real; for the other files copies from earlier were used, with the same checksums |
-| Files over USB | yes, on that phone, also asleep and awake again during a copy. It came after the complete installation: that the setup installs it together with `f6urs` (USB role) has not been tried in one go |
+| Files over USB | yes, on that phone, also asleep and awake again during a copy, and through hibernation (this needs `f6pmgl` 1.1.0.8 and the `f6files` that came with it: with the version before, hibernating with a PC on the cable ended in a blue screen, 0x9F). Hibernating in the middle of a copy has not been tried. It came after the complete installation: that the setup installs it together with `f6urs` (USB role) has not been tried in one go |
 | Installing Microsoft's compiler from the window | no |
 | Keeping Android next to Windows | only on files and a simulated phone |
 | Recoveries | OrangeFox R12.0 only |

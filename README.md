@@ -16,7 +16,7 @@ firmware out of your backup, and builds a *kit* that fits your phone.
 
 | Feature | Description | State |
 | --- | --- | :---: |
-| Graphics | Adreno 735: Direct3D 11 and 12, Vulkan, OpenCL, for ARM, x64 and 32-bit programs | ✅ |
+| Graphics | Adreno 735: Direct3D 11 and 12 for ARM, x64 and 32-bit programs, Vulkan and OpenCL for 64-bit programs | ✅ |
 | Video | decoding and encoding in hardware, 4K at 60 plays smoothly | ✅ |
 | Screen and touch | 60 and 120 Hz, brightness, automatic rotation, touch keyboard that comes up by itself | ✅ |
 | Speakers | both | ✅ |
