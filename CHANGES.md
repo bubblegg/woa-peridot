@@ -2,6 +2,13 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.9
+- **Phones whose Android ran from system b.** Android has two systems, a and b, in the same space. The kit builder always read the table of system a. If system b was in use,
+  that table is outdated, and building ended with `unpack_from requires a buffer`. Now the system in use is read, and only one that can be read completely is taken.
+- More ways in which changed systems store their files are read (ext4 with small folders inside their own entry, the block lists of ext2 and ext3). Firmware that a changed
+  system keeps in another place is found there.
+- If something in the backup cannot be read, everything that is wrong is said at once, in plain words.
+
 ## 2027.1.8
 - **A backup that was broken off is noticed and completed.** The largest file, `super.img`, is copied last. When the copying stopped in the middle, the check still said
   "BACKUP OK", and building the drivers ended later with `unpack_from requires a buffer`. Now every file is compared with the size in the phone's own partition table, and

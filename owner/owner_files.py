@@ -27,7 +27,8 @@ SOC = {'hw_platform': 'MTP', 'platform_subtype': 'Unknown', 'platform_subtype_id
 
 def run(tool, *args):
     r = subprocess.run([sys.executable, '-I', os.path.join(here, tool), *args], capture_output=True, text=True, encoding='utf-8', errors='replace')
-    if r.returncode or 'FAILED' in r.stdout: raise SystemExit(f'STOP: {tool}: {(r.stderr or r.stdout)[-400:]}')
+    if 'Traceback' in r.stderr: raise SystemExit(f'STOP: {os.path.basename(args[0])} in the backup cannot be read ({tool}: {r.stderr.strip().splitlines()[-1][-200:]})')
+    if r.returncode or 'FAILED' in r.stdout: raise SystemExit(f'STOP: {tool}: {(r.stderr or r.stdout).strip()[-900:]}')
     return r.stdout
 
 
@@ -39,12 +40,25 @@ def from_super(part, t):
     want = [(p, to) for q, p, to in SUPER if q == part]; got = {}
     for k, (p, to) in enumerate(want):   # one folder each: the reader drops the paths
         d = os.path.join(t, part, str(k)); rx = '^' + re.escape(p) + ('[^/]+$' if p.endswith('/') else '$'); s = run('super_files.py', img('super.img'), part, rx, d); n = os.listdir(d)
-        if not n: raise SystemExit(f'STOP: {p} not found in {part}. Is super.img from this phone\'s original system?')
+        if p.endswith('/') and 'NOTE:' in s: raise SystemExit(f'STOP: {s.strip()[-700:]}')      # a folder that is damaged would only look complete
+        if not n and not p.endswith('/'):      # changed systems can have it in another place
+            for q in dict.fromkeys((part, 'vendor_a', 'odm_a')):
+                run('super_files.py', img('super.img'), q, '/' + re.escape(os.path.basename(p)) + '$', d); n = os.listdir(d)
+                if n: print(f'{p} was in another place of {q}'); break
+        if not n: raise SystemExit(f'STOP: {p} is not in the Android system of this backup, also not in another place. {s.strip()[-400:]}')
         for x in n: put(os.path.join(d, x), to)
 
 
-def from_dsp(t):
-    run('ext4_look.py', img('dsp_a.img'), t + '/dsp', '/adsp/')
+def either(job, t):      # the phone has this firmware twice, for system a and system b. Either will do, but one of them can be empty or broken
+    first = None
+    for s in 'ab':
+        try: return job(t + '/' + s, s)
+        except (Exception, SystemExit) as e: first = first or e
+    raise first
+
+
+def from_dsp(t, s):
+    run('ext4_look.py', img(f'dsp_{s}.img'), t + '/dsp', '/adsp/')
     for n in DSP: put(os.path.join(t, 'dsp', 'adsp', n), 'sensor_files/vendor/dsp/adsp')
 
 
@@ -56,8 +70,8 @@ def from_persist(t):
     print('Wi-Fi address of the factory: ' + ('found' if len(m) == 1 else f'NOT clear ({len(m)} candidates)'))
 
 
-def from_fat(t):
-    run('fatget.py', img('modem_a.img'), r'(?i)/qca6750/(%s|regdb_xiaomi\.bin|Data\.msc)$' % re.escape(board), t + '/wifi'); run('fatget.py', img('bluetooth_a.img'), r'(?i)/(msbtfw12\.tlv|msnv12\.bin)$', t + '/bt')
+def from_fat(t, s):
+    run('fatget.py', img(f'modem_{s}.img'), r'(?i)/qca6750/(%s|regdb_xiaomi\.bin|Data\.msc)$' % re.escape(board), t + '/wifi'); run('fatget.py', img(f'bluetooth_{s}.img'), r'(?i)/(msbtfw12\.tlv|msnv12\.bin)$', t + '/bt')
     for f, to, n in ((board.lower(), 'wifi', board), ('regdb_xiaomi.bin', 'wifi', None), ('data.msc', 'wifi', 'Data.msc')): put(os.path.join(t, 'wifi', f), to, n)
     for f in ('msbtfw12.tlv', 'msnv12.bin'): put(os.path.join(t, 'bt', f), 'bt')
 
@@ -68,7 +82,12 @@ def keys(t): os.makedirs(os.path.join(out, 'keys'), exist_ok=True); run('make_ba
 with tempfile.TemporaryDirectory() as t:
     os.makedirs(out, exist_ok=True)
     with ThreadPoolExecutor(6) as p:
-        for j in [p.submit(from_super, 'vendor_a', t), p.submit(from_super, 'odm_a', t), p.submit(from_dsp, t), p.submit(from_persist, t), p.submit(from_fat, t), p.submit(keys, t)]: j.result()
+        bad = []      # everything that is wrong is said at once, not one thing with every try
+        for j in [p.submit(from_super, 'vendor_a', t), p.submit(from_super, 'odm_a', t), p.submit(either, from_dsp, t), p.submit(from_persist, t), p.submit(either, from_fat, t), p.submit(keys, t)]:
+            try: j.result()
+            except SystemExit as e: bad.append(str(e))
+            except Exception as e: bad.append(f'STOP: {type(e).__name__}: {e}')
+    if bad: sys.exit('\n'.join(dict.fromkeys(bad)))
 d = os.path.join(out, 'sensor_files', 'sys', 'devices', 'soc0'); os.makedirs(d, exist_ok=True)
 for n, v in SOC.items(): open(os.path.join(d, n), 'wb').write(v.encode() + b'\n')
 for n in sorted(os.listdir(out)): print(f'{n}: {sum(len(f) for _, _, f in os.walk(os.path.join(out, n)))} files')

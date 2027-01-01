@@ -9,14 +9,18 @@ import tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 with tempfile.TemporaryDirectory() as t:
-    subprocess.run([sys.executable, '-I', os.path.join(here, 'super_files.py'), sys.argv[1], 'vendor_a', '^/bin/batterysecret$', t], check=True, stdout=subprocess.DEVNULL)
+    for part in 'vendor_a', 'odm_a':      # changed systems can have it in another place
+        r = subprocess.run([sys.executable, '-I', os.path.join(here, 'super_files.py'), sys.argv[1], part, '/batterysecret$', t], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if os.path.exists(os.path.join(t, 'batterysecret')): break
+    else: sys.exit('STOP: the battery program batterysecret is not in this system. ' + r.stderr.strip()[-600:])
     d = open(os.path.join(t, 'batterysecret'), 'rb').read()
 # two keys in its .data; the program takes the second one on "peridot". Tried on the phone 2026-12-24: 3 of 3 right answers
-if len(d) != 37392: sys.exit('STOP: not the known batterysecret')
-k = d[0x84B8:0x84D8]
+# the keys lie right in front of the table of steps, in every build of the program
+steps = bytes.fromhex('01000000050000000200000005000000'); e = d.find(steps)
+if e < 0x220 or d.find(steps, e + 1) >= 0 or any(len(set(d[q:q + 32])) < 12 for q in range(e - 0x200, e, 32)): sys.exit('STOP: this batterysecret is not known, its keys were not found')
+k = d[e - 0x200:e - 0x1E0]
 # the charger's: ten question numbers of 16 bytes, one key of 32 bytes for each
-seed, key = d[0x84D8:0x8578], d[0x8578:0x86B8]
-if d[0x86B8:0x86C8].hex() != '01000000050000000200000005000000': sys.exit('STOP: the step table does not follow the keys')
+seed, key = d[e - 0x1E0:e - 0x140], d[e - 0x140:e]
 row = lambda b: ', '.join('0x%02X' % x for x in b)
 rows = lambda b, n: ',\n    '.join('{ %s }' % row(b[i:i + n]) for i in range(0, len(b), n))
 open(sys.argv[2], 'w', newline='\n').write(
