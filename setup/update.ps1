@@ -6,9 +6,10 @@
 #   -Repair     with -Install: the PC has switched the drivers off (install.ps1 -Repair), and Windows' setup runs this before the sign-in. Every driver is put in again, except newer ones, which
 #               are only switched on. Most devices are not there without the power driver; they get their new driver all the same. A second part after one more restart is only needed
 #               when a device has no driver at all, or a package without a device of its own is missing
+#   -FromPC     with -Install: the PC has put this update into the phone's storage (install.ps1 -Update), and Windows' setup runs it before the sign-in. Otherwise a normal update
 # The running drivers are never stopped: each new one is only registered for its device and runs from the next start on. Swapping the graphics driver while it runs can hang the phone,
 # and most others only work together with each other's right version. Nothing is ever replaced by something older.
-param([switch]$Install, [switch]$After, [switch]$Look, [switch]$Repair)
+param([switch]$Install, [switch]$After, [switch]$Look, [switch]$Repair, [switch]$FromPC)
 $ErrorActionPreference = 'Stop'; $home1 = "$env:SystemDrive\f6woa"; $log = "$home1\update.log"; $key = 'HKLM:\SOFTWARE\F6WoA'; $task = 'F6WoAUpdate'; $window = 'F6WoAUpdateWindow'
 function Say([string]$s) { Write-Host "  $s"; if (Test-Path $home1) { "$(Get-Date -Format 's') $s" | Out-File $log -Append -Encoding utf8 } }
 function Set-Mark([string]$n, $v, [string]$type = 'String') { if (-not $Look) { if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }; Set-ItemProperty $key $n $v -Type $type } }
@@ -102,11 +103,16 @@ function Repair-Store([string]$from, [string]$inf) {
         foreach ($f in Get-ChildItem $from -Recurse -File) { $t = $d.FullName + $f.FullName.Substring($from.Length); if ($(if (Test-Path $t) { (Get-FileHash $t).Hash -ne (Get-FileHash $f.FullName).Hash } else { $f.Extension -eq '.sys' })) { Copy-Item $f.FullName $t -Force; $n++ } }
     }; $n }
 try {
+    if ($FromPC) {      # the command is taken out first: whatever happens from here on, the next start is a normal one
+        Set-SetupCommand $false; try { $Host.UI.RawUI.WindowTitle = 'Poco F6 update' } catch {}; Start-Service Schedule -ErrorAction SilentlyContinue
+        Write-Host "`n  Poco F6: installing the update. The phone restarts once by itself, this takes about 3 minutes.`n  Please leave it alone.`n" -ForegroundColor Cyan
+    }
     if ($Repair) {
         $run = 1 + [int](Get-Content "$home1\repair_round.txt" -ErrorAction SilentlyContinue); try { $Host.UI.RawUI.WindowTitle = 'Poco F6 repair' } catch {}; Start-Service Schedule -ErrorAction SilentlyContinue; Write-Host "`n  Poco F6: repairing. The phone restarts once or twice by itself, this takes about 5 minutes.`n  Touch works again at the end. Please leave it alone.`n" -ForegroundColor Cyan; if ($run -gt 3) { throw 'the repair did not come to its end' }
         [IO.File]::WriteAllText("$home1\repair_round.txt", "$run"); Write-VolumeCache $env:SystemDrive[0]; $second = [IO.File]::ReadAllLines($note) -contains 'second'
     }
     $new = Split-Path $PSScriptRoot; if (-not $Look -and (-not $Repair -or $run -eq 1)) { Remove-Item $log -Force -ErrorAction SilentlyContinue }; if ($Repair) { Say "repair, $(if ($second) { 'second' } else { 'first' }) part (start $run)"; Set-SetupCommand $true; Say 'letting Windows finish its own start'; Start-Sleep 15; for ($i = 0; $i -lt 60 -and (Get-Process TiWorker, TrustedInstaller -ErrorAction SilentlyContinue); $i++) { if ($i % 6 -eq 0) { Say "Windows is busy with its own maintenance, waiting ($([int]($i / 6)) of 10 minutes at most)" }; Start-Sleep 10 }; Say 'checking the files of the repair' }; Set-Mark Update 'installing'
+    if ($FromPC) { Say 'update put here by the PC; letting Windows finish its own start'; Start-Sleep 15; for ($i = 0; $i -lt 60 -and (Get-Process TiWorker, TrustedInstaller -ErrorAction SilentlyContinue); $i++) { Start-Sleep 10 } }
     $sums = [IO.File]::ReadAllText("$PSScriptRoot\checksums.json") | ConvertFrom-Json; $bad = @($sums.PSObject.Properties | Where-Object { -not (Test-Path "$new\$($_.Name)") -or (Get-FileHash "$new\$($_.Name)").Hash -ne $_.Value }); if ($bad.Count) { throw "the update is damaged: $($bad[0].Name)" }
     $list = [IO.File]::ReadAllText("$PSScriptRoot\packages.json") | ConvertFrom-Json; Say "update to version $($list.project)"
     if (Get-ScheduledTask F6WoASetup -ErrorAction SilentlyContinue) { throw 'the first setup of this phone is not finished yet' }
@@ -121,7 +127,7 @@ try {
     $used = @{}; foreach ($c in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class') { foreach ($d in Get-ChildItem $c.PSPath -ErrorAction SilentlyContinue) { $p = $d.GetValue('InfPath'); if ($p -match '^oem\d+\.inf$') { $used[$p.ToLower()] = $true } } }
     $have = @{}; $store = @{}; $catOf = @{}; foreach ($f in Get-ChildItem "$env:SystemRoot\INF" -Filter 'oem*.inf') { $t = Read-Inf $f.FullName; $v = Get-InfVersion $t; $c = Get-InfCatalog $t; if (-not $v -or -not $c) { continue }; $catOf[$f.Name.ToLower()] = $c; foreach ($h in @($store) + $(if ($used[$f.Name.ToLower()]) { $have })) { if ($null -ne $h -and (-not $h[$c] -or [version]$v -gt [version]$h[$c])) { $h[$c] = $v } } }
     foreach ($c in @($store.Keys)) { if (-not $have[$c]) { $have[$c] = $store[$c] } }
-    $devices = @($(if ($Repair) { Get-KnownDevices } else { Get-CimInstance Win32_PnPEntity -Filter 'Present = TRUE' }) | ForEach-Object { [pscustomobject]@{ Id = $_.DeviceID; Hw = @($_.HardwareID) + @($_.CompatibleID) | Where-Object { $_ } | ForEach-Object { $_.ToUpper() } } }); $last = @(); $n = 0; $open = $false
+    $devices = @($(if ($Repair -or $FromPC) { Get-KnownDevices } else { Get-CimInstance Win32_PnPEntity -Filter 'Present = TRUE' }) | ForEach-Object { [pscustomobject]@{ Id = $_.DeviceID; Hw = @($_.HardwareID) + @($_.CompatibleID) | Where-Object { $_ } | ForEach-Object { $_.ToUpper() } } }); $last = @(); $n = 0; $open = $false
     foreach ($q in $list.packages) {
         $i = @(Get-ChildItem "$new\drivers\$($q.name)" -Filter *.inf -ErrorAction SilentlyContinue); if (-not $i) { continue }; if ($i.Count -ne 1) { throw "$($q.name): more than one INF" }
         $t = Read-Inf $i[0].FullName; $v = Get-InfVersion $t; $c = Get-InfCatalog $t; $side = $t -match '(?im)^\s*Class\s*=\s*"?Extension' -or $t -match '(?im)^\[DefaultInstall'
@@ -153,7 +159,7 @@ try {
     }
     if ($Repair) { Enable-Service @([IO.File]::ReadAllLines($note) | ForEach-Object { ($_ -split ' ')[0] }) }      # whoever is still off: its device is not there at the moment
 
-    $old = try { ([IO.File]::ReadAllText("$home1\setup\checksums.json") | ConvertFrom-Json).'boot.img' } catch { '' }; if (-not $old) { $old = (Get-ItemProperty $key -ErrorAction SilentlyContinue).BootSum }
+    $old = (Get-ItemProperty $key -ErrorAction SilentlyContinue).BootSum; if (-not $old) { $old = try { ([IO.File]::ReadAllText("$home1\setup\checksums.json") | ConvertFrom-Json).'boot.img' } catch { '' } }
     if ($Look) { foreach ($x in $last) { Say "driver $($x[0]): $($x[2]) -> $($x[3]), last" }; Say "start image: $(if (Test-Path "$new\boot.img") { 'newer' } else { 'stays' })"; exit 0 }
     if (Test-Path "$new\drivers") { foreach ($d in Get-ChildItem "$new\drivers" -Directory) { robocopy.exe $d.FullName "$home1\drivers\$($d.Name)" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw "copying $($d.Name) failed" } } }
     robocopy.exe "$new\setup" "$home1\setup" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw 'copying the setup failed' }; $s = "$home1\setup"
@@ -164,6 +170,7 @@ try {
     if (Test-Path "$new\boot.img") {
         # KeepBoot = 1 (number, in HKLM\SOFTWARE\F6WoA): for people with a start image of their own
         $sum = $sums.'boot.img'; if ((Get-ItemProperty $key -ErrorAction SilentlyContinue).KeepBoot) { Say 'start image: your own one stays (KeepBoot)'; Set-Mark Boot $list.boot.version DWord }
+        elseif (-not $Repair -and [int](Get-ItemProperty $key -ErrorAction SilentlyContinue).Boot -ge [int]$list.boot.version) { Say 'start image: the phone has this version already'; if ($old) { Set-Mark BootSum $old } }
         elseif (-not $old -and -not $Repair) { Say 'start image: not known which one the phone has, it stays. Write the new one with the installer (docs\INSTALL.md, Updates)' }
         else {
             $r = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$s\update_boot.ps1" -Image "$new\boot.img" -Sha256 $sum $(if ($Repair) { '-Repair' } else { '-Was', $old })); $e = $LASTEXITCODE; foreach ($l in $r) { Say "  start image: $l" }
@@ -180,7 +187,8 @@ try {
         Set-SetupCommand $false; Remove-Item $note, "$home1\repair_round.txt" -Force -ErrorAction SilentlyContinue
     }
     Set-Mark Project "$($list.project)"; Set-Mark Update 'restarting'; Say "$n driver(s) new, settings and file transfer up to date. Restarting"; Remove-Item -LiteralPath "$new\drivers" -Recurse -Force -ErrorAction SilentlyContinue
-    if ($Repair) { Restart-Phone; exit 0 }; Write-VolumeCache $env:SystemDrive[0]; shutdown.exe /r /t 10 /c 'Poco F6 update: the phone restarts once'; exit 0
+    if ($Repair -or $FromPC) { Restart-Phone; exit 0 }; Write-VolumeCache $env:SystemDrive[0]; shutdown.exe /r /t 10 /c 'Poco F6 update: the phone restarts once'; exit 0
 } catch { Say "STOPPED: $($_.Exception.Message)"; Set-Mark Update "stopped: $($_.Exception.Message)"
     if ($Repair) { Set-SetupCommand $false; Write-Host "`n  The repair stopped. Please take a photo of this. Windows starts in two minutes, without the drivers.`n  Start the repair again from the PC afterwards." -ForegroundColor Red; Start-Sleep 120 }
+    if ($FromPC) { Write-Host "`n  The update stopped. Please take a photo of this. The phone restarts normally in one minute." -ForegroundColor Red; Start-Sleep 60; Restart-Phone }
     exit 1 }

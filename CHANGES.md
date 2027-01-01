@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.13
+- **The normal update works through Mass Storage Mode, too.** The tab *Update* sees by itself whether the phone runs Windows, shows its storage or is in fastboot. Then it puts the update straight
+  into the phone's Windows, without *Show files* and without the repair: no driver is switched off, and what the phone has already is left out. [How it goes](docs/INSTALL.md#update-through-mass-storage-mode).
+
 ## 2027.1.12
 - **The whole chip sleeps now.** In standby the main supply of the chip goes off and the memory goes to sleep, no longer only the cores. Needs the new start image, `f6pep` and `f6load`;
   the update brings all three. It also works after hibernation and Fast Startup. Tried on one phone. If it makes trouble: [how to switch it off](docs/INSTALL.md#if-something-goes-wrong).

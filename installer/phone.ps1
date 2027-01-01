@@ -3,8 +3,9 @@
 #   phone.ps1 -Send <kit> -Read <file>  sends the small kit, tells what to do on the phone, and waits until the phone has restarted and reports this kit's version
 #   phone.ps1 -Follow <kit> -Read <file>   after install.ps1 -Repair: says what the phone is doing until its result is there. While the drivers are off the phone cannot talk to the PC,
 #                                       so its coming and going on USB is all there is to see until Windows runs with the new ones
+#                                       -Update: the same after install.ps1 -Update
 # Ends with 0 when it worked. Lines with "NOW:" are for the person at the phone.
-param([Parameter(Mandatory)][string]$Read, [string]$Send, [string]$Follow, [int]$Wait = 90, [int]$Minutes = 30)
+param([Parameter(Mandatory)][string]$Read, [string]$Send, [string]$Follow, [switch]$Update, [int]$Wait = 90, [int]$Minutes = 30)
 $ErrorActionPreference = 'Stop'; $shell = New-Object -ComObject Shell.Application; $quiet = 0x614      # no progress window, yes to all, no questions
 function Get-Phone { $shell.NameSpace(17).Items() | Where-Object { $_.Name -eq 'Poco F6' -and -not $_.IsFileSystem } | Select-Object -First 1 }
 # The Explorer leaves out the endings it knows ("phone" instead of "phone.json"), depending on its settings
@@ -45,15 +46,16 @@ if (Test-Path $Read) { Remove-Item -LiteralPath $Read -Force }
 if ($Follow) {
     $want = ([IO.File]::ReadAllText("$Follow\setup\packages.json") | ConvertFrom-Json).project; $t0 = Get-Date; function Get-Age { $s = [int]((Get-Date) - $t0).TotalSeconds; "$([math]::Floor($s / 60)):$('{0:00}' -f ($s % 60))" }
     function Test-Usb { @(Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'USB\\VID[_]1209&PID[_]000%' AND Present = TRUE" -ErrorAction SilentlyContinue).Count -gt 0 }
-    $on = $false; $ever = $false; $said = ''; $tick = 0; "$(Get-Age)  the phone puts the drivers in and restarts once or twice. Its own screen shows each step; it can talk to the PC again only at the end"
+    if ($Update) { Write-Host 'NOW: Hold Power for about 10 seconds until the phone restarts, then let go. The rest runs by itself.' }
+    $on = $false; $ever = $false; $said = ''; $tick = 0; "$(Get-Age)  the phone puts the drivers in and restarts once$(if (-not $Update) { ' or twice' }). Its own screen shows each step; it can talk to the PC again only at the end"
     while (((Get-Date) - $t0).TotalMinutes -lt $Minutes) {
         Start-Sleep 2; $now = Test-Usb; if ($now -ne $on) { $on = $now; if ($on) { $ever = $true; "$(Get-Age)  the phone is connected again: Windows runs with the new drivers" } else { $said = ''; "$(Get-Age)  the phone restarts" } }
         $min = [int][math]::Floor(((Get-Date) - $t0).TotalMinutes); if ($min -gt $tick) { $tick = $min; if (-not $on) { "$(Get-Age)  still working on the phone" }; if ($min -eq 15 -and -not $ever) { Write-Host 'NOW: This takes longer than it should. What does the phone''s screen say?' } }
         if (-not $on) { continue }
         $p = Get-Phone; $open = try { [bool](Get-Inside $p 'My files') } catch { $false }; if (-not $open) { if ($said -ne 'ask') { $said = 'ask'; Write-Host 'NOW: Unlock the phone and tap "Show files", so that the result can be read.' }; continue }
         $r = Get-Report; if (-not $r) { continue }
-        if ($r.update -like 'stopped*') { "STOP: the phone did not finish the repair: $($r.update)"; exit 1 }
-        if ($r.project -eq $want -and $r.update -like 'done*') { if ($r.update -ne 'done') { "STOP: repaired, but the check on the phone says: $($r.update). Look at C:\f6woa\update.log there."; exit 1 }; "REPAIRED: the phone has version $want, everything right."; exit 0 }
+        if ($r.update -like 'stopped*') { "STOP: the phone did not finish the $(if ($Update) { 'update' } else { 'repair' }): $($r.update)"; exit 1 }
+        if ($r.project -eq $want -and $r.update -like 'done*') { if ($r.update -ne 'done') { "STOP: $(if ($Update) { 'updated' } else { 'repaired' }), but the check on the phone says: $($r.update). Look at C:\f6woa\update.log there."; exit 1 }; "$(if ($Update) { 'UPDATED' } else { 'REPAIRED' }): the phone has version $want, everything right."; exit 0 }
         if ($said -ne 'check') { $said = 'check'; Write-Host 'NOW: The phone checks itself, this takes about two minutes. Leave it on.' }
     }
     "STOP: no result after $Minutes minutes. Look at the phone; its log is C:\f6woa\update.log."; exit 1

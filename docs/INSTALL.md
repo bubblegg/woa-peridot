@@ -129,6 +129,18 @@ folder `work` or your backup in it: they hold your certificate, and the backup o
 New drivers are only registered and run from that restart on, the running ones are never stopped. Nothing is replaced by something older. A new start image is
 written only when the version brings one, and only over the one of the kit before. What happened is in `C:\f6woa\update.log`.
 
+### Update through Mass Storage Mode
+For a phone that the PC does not see while Windows runs. It is the same update, only the way to the phone is another one. Windows, programs, files and accounts stay.
+
+1. Bring the phone to Mass Storage Mode: keep pressing *Volume Up* while the logo shows, and choose *Mass Storage Mode* in the menu. Or bring it to fastboot (hold *Volume Down* while it
+   starts): the installer then starts it from there and tells you when to press *Volume Up*.
+2. Tab **Update**: under *Phone* it says *In Mass Storage Mode* or *In fastboot*. Leave **Repair** unticked and press **Update the phone**. Windows on the PC asks for permission, because
+   the phone's storage is written directly.
+3. When the window says so, hold *Power* for about 10 seconds until the phone restarts, then let go. It installs the update before the sign-in, shows each step and restarts once by itself.
+4. Unlock the phone and tap **Show files**, then the window shows the result. If the PC still does not see the phone, double-click `C:\f6woa\setup\check.cmd` on the phone instead.
+
+Was the phone hibernated, what was still open there is lost. By hand: `setup\install.ps1 -Update -Fastboot <fastboot.exe> -Adb <adb.exe> -Backup <folder>` from a complete kit, as administrator.
+
 ### Repair
 For a phone whose Windows does not start any more, or when an update went wrong. Windows, programs, files and accounts stay; what was still open is lost.
 

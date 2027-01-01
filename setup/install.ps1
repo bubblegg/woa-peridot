@@ -7,8 +7,10 @@
 #   -OnlyKit              Windows is on the phone already: only put the kit and the start settings there again
 #   -Repair [-Adb <adb.exe>] [-Backup <folder>]   for a Windows that does not start any more, or to bring new drivers without it. The phone may be in fastboot or in the recovery. Programs, files and accounts stay.
 #                         Switches the project's drivers off in the phone's Windows, renews its start files and puts the kit there; update.ps1 -Repair then does the rest on the phone
-param([string]$Iso, [string]$Edition = 'Windows 11 Pro', [string]$Fastboot = 'fastboot.exe', [ValidatePattern('^[A-Za-z]:$')][string]$Windows, [ValidatePattern('^[A-Za-z]:$')][string]$Esp, [switch]$OnlyKit, [switch]$Repair, [string]$Adb, [string]$Backup, [switch]$Yes, [int]$WaitMinutes = 20)
-$ErrorActionPreference = 'Stop'; $kit = Split-Path $PSScriptRoot; $log = Join-Path $kit 'install.log'; $stays = $OnlyKit -or $Repair; $own = $false
+#   -Update [-Adb <adb.exe>] [-Backup <folder>]   a normal update for a phone that shows its storage (Mass Storage Mode), or is in fastboot or the recovery. Nothing is switched off, the start files stay:
+#                         puts the kit there, and update.ps1 -FromPC installs what is newer at the next start of the phone
+param([string]$Iso, [string]$Edition = 'Windows 11 Pro', [string]$Fastboot = 'fastboot.exe', [ValidatePattern('^[A-Za-z]:$')][string]$Windows, [ValidatePattern('^[A-Za-z]:$')][string]$Esp, [switch]$OnlyKit, [switch]$Repair, [switch]$Update, [string]$Adb, [string]$Backup, [switch]$Yes, [int]$WaitMinutes = 20)
+$ErrorActionPreference = 'Stop'; $kit = Split-Path $PSScriptRoot; $log = Join-Path $kit 'install.log'; $inside = $Repair -or $Update; $stays = $OnlyKit -or $inside; $own = $false
 . "$PSScriptRoot\slot.ps1"
 function Say([string]$s) { "$(Get-Date -Format HH:mm:ss) $s" | Tee-Object -FilePath $log -Append }
 function Invoke-Fastboot([string]$a) { (cmd.exe /c "`"$Fastboot`" $a 2>&1") -join "`n" }
@@ -76,6 +78,14 @@ function Start-Repaired {
     }
     $r = Invoke-Fastboot "boot `"$kit\boot.img`""; if ($r -match 'FAILED') { throw "fastboot: $r" }
 }
+# Windows' setup runs the update before anybody can sign in, and update.ps1 takes the command out again at once. A repair that has not come to its end stays a repair: the drivers are still off then
+function Set-UpdateCommand {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SYS\Setup', $true)
+    try {
+        if ([int]$k.GetValue('SetupType') -eq 2 -and "$($k.GetValue('CmdLine'))" -match 'update\.ps1 -Install -Repair') { Say 'a repair of this phone is not finished yet: it goes on with the new drivers'; return }
+        $k.SetValue('CmdLine', 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\f6woa\new\setup\update.ps1 -Install -FromPC'); $k.SetValue('SetupType', 2, 'DWord')
+    } finally { $k.Close() }
+}
 $image = $null; $phone = $null; $hives = @()
 try {
     if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'please start PowerShell as administrator' }
@@ -87,7 +97,7 @@ try {
 
     if ($Windows) { $w = $Windows; $e = $Esp; if ($w -eq $env:SystemDrive -or $e -eq $env:SystemDrive) { throw 'that is this PC, not the phone' } }
     else {
-        $sw = [Diagnostics.Stopwatch]::StartNew(); $sent = -100; $phone = Find-Phone; if (-not $phone) { Say "Waiting for the phone in fastboot (hold Volume Down while it starts)$(if ($Repair) { ' or in the recovery' }) ..." }
+        $sw = [Diagnostics.Stopwatch]::StartNew(); $sent = -100; $phone = Find-Phone; if (-not $phone) { Say "Waiting for the phone in fastboot (hold Volume Down while it starts)$(if ($inside) { ' or in the recovery' })$(if ($Update) { ', or in Mass Storage Mode' }) ..." }
         while (-not $phone) {
             if ($sw.Elapsed.TotalMinutes -gt $WaitMinutes) { throw 'the phone did not show its storage' }; Start-Sleep 1
             if ($Adb -and $sw.Elapsed.TotalSeconds - $sent -gt 25 -and (cmd.exe /c "`"$Adb`" devices 2>&1") -match '\srecovery\s*$') { Say 'the phone is in the recovery, going to fastboot'; cmd.exe /c "`"$Adb`" reboot bootloader 2>&1" | Out-Null; Start-Sleep 5 }
@@ -106,12 +116,15 @@ try {
             Get-Part Win | Format-Volume -FileSystem NTFS -AllocationUnitSize 4096 -NewFileSystemLabel 'Windows' -Confirm:$false | Out-Null
             Say 'Windows partition formatted'
         }
-        $w = Get-Letter Win; $e = Get-Letter Esp
+        $w = Get-Letter Win
+        if ($Update) { for ($i = 0; $i -lt 30 -and -not (Test-Path "$w\Windows\System32\ntoskrnl.exe"); $i++) { Start-Sleep 1 } } else {
+        $e = Get-Letter Esp
         # partition.ps1 formatted the start partition in the recovery (not here, so that it does not depend on the PC)
         # a drive with a letter is not always readable at once
         for ($i = 0; $i -lt 30 -and ((Get-Volume -DriveLetter $e[0] -ErrorAction SilentlyContinue).FileSystemType -ne 'FAT32' -or ($stays -and -not (Test-Path "$w\Windows\System32\ntoskrnl.exe"))); $i++) { Start-Sleep 1 }
         if ((Get-Volume -DriveLetter $e[0]).FileSystemType -ne 'FAT32') { throw 'the start partition is not formatted. Run partition\partition.ps1 first' }
         if (-not $stays -and (Test-Path "$e\EFI")) { Remove-Item "$e\EFI" -Recurse -Force }
+        }
     }
 
     if (-not $stays) {
@@ -126,16 +139,17 @@ try {
     $nt = "$w\Windows\System32\ntoskrnl.exe"; if (-not (Test-Path $nt)) { throw "$w has no Windows" }
     $b = New-Object byte[] 4096; $f = [IO.File]::OpenRead($nt); [void]$f.Read($b, 0, 4096); $f.Close(); if ([BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 60) + 4) -ne 0xAA64) { throw "$w is not a Windows for ARM64" }
 
-    if ($Repair) {
-        Open-Hive F6_SOFT SOFTWARE; $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SOFT\F6WoA'); $stage = 0; if ($k) { $stage = [int]$k.GetValue('Stage'); $own = [bool]$k.GetValue('KeepBoot'); $k.Close() }; Close-Hives
-        if ($stage -lt 4) { throw 'the first setup of this Windows never came to its end, so there is nothing to repair. Do the step "Copy Windows" again instead' }
+    if ($inside) {
+        Open-Hive F6_SOFT SOFTWARE; $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SOFT\F6WoA', $true); $stage = 0
+        if ($k) { $stage = [int]$k.GetValue('Stage'); $own = [bool]$k.GetValue('KeepBoot'); if ($Update -and $stage -ge 4) { $k.SetValue('Update', 'waits for the start') }; $k.Close() }; Close-Hives      # the result of an update before this one must not count
+        if ($stage -lt 4) { throw "the first setup of this Windows never came to its end, so there is nothing to $(if ($Update) { 'update' } else { 'repair' }). Do the step 'Copy Windows' again instead" }
     }
     # The kit goes to C:\f6woa, readable only for the system and administrators: it holds keys and addresses of this phone
     New-Item -ItemType Directory -Force "$w\f6woa" | Out-Null; Invoke-Step 'permissions' { icacls.exe "$w\f6woa" /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q }
-    if ($Repair) {      # update.ps1 finds it where an update over USB is unpacked, too
+    if ($inside) {      # update.ps1 finds it where an update over USB is unpacked, too
         if ((Get-Volume -DriveLetter $w[0]).SizeRemaining -lt 4GB) { throw 'the phone has less than 4 GB free in Windows' }; Say 'copying the drivers to the phone ...'
         # a repair before this one did not come to its end: how far it was
-        if ((Test-Path "$w\f6woa\repair_round.txt") -and (Test-Path "$w\f6woa\update.log")) { Say 'the repair before this one ended like this:'; Get-Content "$w\f6woa\update.log" -Tail 12 -Encoding UTF8 | ForEach-Object { Say "   $_" } }
+        if ($Repair -and (Test-Path "$w\f6woa\repair_round.txt") -and (Test-Path "$w\f6woa\update.log")) { Say 'the repair before this one ended like this:'; Get-Content "$w\f6woa\update.log" -Tail 12 -Encoding UTF8 | ForEach-Object { Say "   $_" } }
         robocopy.exe $kit "$w\f6woa\new" /MIR /XF install.log /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw 'copying the kit failed' }; Remove-Item "$w\f6woa\repair_round.txt" -Force -ErrorAction SilentlyContinue
         # what Windows kept for waking up (hibernation, Fast Startup) does not fit any more: it has to start fresh
         if (Test-Path "$w\hiberfil.sys") {      # only Windows itself may delete it, so it has to be taken over first
@@ -144,11 +158,16 @@ try {
     } else {
         foreach ($d in 'drivers', 'setup') { robocopy.exe "$kit\$d" "$w\f6woa\$d" /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; if ($LASTEXITCODE -ge 8) { throw "copying $d failed" } }
     }; $global:LASTEXITCODE = 0
-    if (-not $Repair) {
+    if (-not $inside) {
     # Answers for the first start: language, keyboard and time zone as on this PC
     $x = [IO.File]::ReadAllText("$PSScriptRoot\unattend.xml"); $keys = @(Get-WinUserLanguageList | ForEach-Object { $_.InputMethodTips } | Where-Object { $_ -match '^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{8}$' } | Select-Object -Unique -First 3); if (-not $keys) { $keys = @('0409:00000409') }
     $x = $x.Replace('@TIMEZONE@', [Security.SecurityElement]::Escape((Get-TimeZone).Id)).Replace('@KEYBOARDS@', ($keys -join ';')).Replace('@FORMATS@', (Get-Culture).Name); if ($x -match '@[A-Z]+@') { throw 'answer file' }
     [void][xml]$x; New-Item -ItemType Directory -Force "$w\Windows\Panther" | Out-Null; [IO.File]::WriteAllText("$w\Windows\Panther\unattend.xml", $x, (New-Object Text.UTF8Encoding $false))
+    }
+    if ($Update) {
+        Open-Hive F6_SYS SYSTEM; Set-UpdateCommand; Close-Hives; Write-VolumeCache $w[0]; Say 'the update is on the phone'
+        if ($phone) { $q = Get-Part Win; foreach ($a in @($q.AccessPaths | Where-Object { $_ -match '^[A-Z]:\\$' })) { $q | Remove-PartitionAccessPath -AccessPath $a } }
+        Say 'ALL STEPS DONE. Hold Power for about 10 seconds until the phone restarts, then let go. Windows installs the update before the sign-in and restarts once by itself.'; exit 0
     }
     # Before the very first start: interrupts must stay on their core, otherwise the phone can reset without a word (reason: machine_setup.ps1, point 1)
     Open-Hive F6_SYS SYSTEM; $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SYS\Select'); $set = '{0:000}' -f [int]$k.GetValue('Current'); $k.Close()
