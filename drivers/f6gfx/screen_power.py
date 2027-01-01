@@ -2,7 +2,7 @@ r"""Power description of the screen for the Poco F6 (used by make_pkg.py with "s
 Structure: Qualcomm's X1-45 file (component 0 PRIMDISPLAY, part G0MD). Clocks of a DSI panel: Qualcomm's table for the SM8250 (Poco F3, G0MD component 0, SCAN control).
 Numbers: this chip - clock steps of disp_cc_mdss_mdp_clk_src from its Android driver, memory limits from live.dts (qcom,sde-max-bw-low-kbps 23.9 GB/s, sde-min-dram-ib 800 MB/s).
 Left out on purpose: the laptop's supplies (LDO2_J, LDO3_J), pins (0x46, 0x77, 0x4A, PMIC pins) and its DisplayPort clocks. gcc_disp_ahb/xo are always on here.
-The panel's reset (pin 13): Android gives one before every set-up of the panel. Without it only the panel 36 0f 0b comes back after it slept; 42 02 0a showed noise, at full brightness.
+The panel's reset (pin 13): down while the screen is off; before every set-up of the panel, with the data lines already up, the driver asks for set 0 (make_pkg.py). As in Android.
 The panel's own supplies stay on, as the firmware left them."""
 N = lambda v: ('n', v, 8)   # every number 8 bytes, as in Qualcomm's file
 S = lambda t: ('s', t.encode() + b'\0')
@@ -43,15 +43,15 @@ def component(first, c):
 def g0md(bw):
     """the power driver's side. No PRELOAD_FSTATE (the laptop has 0): our power driver then runs the EXIT program itself when the device is bound, which holds the vote for the supply.
     Set 1 (its own vote for the switch, on from the start) goes off and on with the component: votes count per client, it would keep the switch on for ever"""
-    # the reset, long enough for all three panels (down 5 / 1 / 10 ms, then up 45 / 11 / 10 ms before the first command). The driver sends the whole set-up after every 'on', at its first start, too
-    on = [bus(MDP, EBI, 0x2FAF0800, 0)] + [clk(c, 1) for c in CLOCKS] + [reset(0), wait(10), reset(1), wait(45)]
+    on = [bus(MDP, EBI, 0x2FAF0800, 0)] + [clk(c, 1) for c in CLOCKS]
     off = [reset(0)] + [clk(c, 2) for c in CLOCKS[::-1]] + [bus(MDP, EBI, 0, 0)]
     f0 = P('FSTATE', 0)
     f1 = P('FSTATE', 1,
            P('ENTER', adj(2, 1), adj(3, len(MHZ)), adj(4, len(bw) - 1), adj(5, 1), adj(1, 1), P('FOOTSWITCH', P('disp_cc_mdss_core_gdsc', 2, 1)), clk('disp_cc_xo_clk', 2),   # Android's order: clocks before the switch
              P('NPARESOURCE', P(1, '/arc/client/rail_mmcx', 0)), bus(CPU, REG, 0, 0)),
            P('EXIT', P('NPARESOURCE', P(1, '/arc/client/rail_mmcx', 0x40)), bus(CPU, REG, 0x23C3460, 0), clk('disp_cc_xo_clk', 1), P('FOOTSWITCH', P('disp_cc_mdss_core_gdsc', 1, 1)), adj(1, 0), adj(2, 0), adj(3, 0)))
-    sets = [P('PSTATE_SET', 0, 0, P('PSTATE', 0), P('PSTATE', 1), *end(0, False)),
+    # set 0: the reset, long enough for all three panels (down 5 / 1 / 10 ms, then up 45 / 11 / 10 ms before the first command). State 1 = value 0 = down, state 0 = value 1 = up
+    sets = [P('PSTATE_SET', 0, 0, P('PSTATE', 0, reset(1), wait(45)), P('PSTATE', 1, reset(0), wait(10)), *end(0, False)),
             P('PSTATE_SET', 1, 1, P('PSTATE', 0, P('FOOTSWITCH', P('disp_cc_mdss_core_gdsc', 1, 1))), P('PSTATE', 1, P('FOOTSWITCH', P('disp_cc_mdss_core_gdsc', 2, 1)))),
             P('PSTATE_SET', 2, 0, P('PSTATE', 0, *on), P('PSTATE', 1, *off), *end()),
             P('PSTATE_SET', 3, 0, *[P('PSTATE', i, clk('disp_cc_mdss_mdp_clk', 3, hz, 1), bus(CPU, REG, r, 0)) for i, (hz, r) in enumerate(zip(MHZ + [0], CFG + [0]))], *end()),

@@ -2,6 +2,15 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.15
+- **Screen type `n16t_42_02_0a`: the noise should be gone.** The screen gets its picture compressed and needs a table that says how to unpack it. Android sends that table every time the
+  screen is switched on, the graphics driver did not. The other two types have the full table in their own set-up, this one only has a summary: once it had slept or had a reset, it
+  could not unpack the picture any more. Since 2027.1.11, which added the reset, that happened at every start. Now every screen gets the table, as in Android.
+- The reset now comes at the same moment as in Android, when the data lines to the screen are already up.
+- Tried on a phone with the type `n16t_36_0f_0b`. For the other two the data sent to the screen was checked on the PC; they are not confirmed on a phone yet.
+  Needs the new start image and the graphics driver 31.0.148.59, the update brings both. If you see nothing but noise: update
+  [through Mass Storage Mode](docs/INSTALL.md#update-through-mass-storage-mode), the phone's start menu does not need this driver.
+
 ## 2027.1.14
 - **The PC sees the phone while Windows runs.** On a phone that was set up only with this project, *Show files* never came up and *Look at the phone* found nothing: Windows needs a few more
   USB settings than the setup made. They come with every update. If your PC does not see the phone yet, take the way [through Mass Storage Mode](docs/INSTALL.md#update-through-mass-storage-mode) this once.

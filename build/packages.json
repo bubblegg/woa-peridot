@@ -1,6 +1,6 @@
 {
   "note": "Driver packages of the kit in the order of installation, in three stages with a restart after each (setup/phone_setup.ps1). kind: own = our code; settings = our settings for an official driver; patched = official driver with small changes made while building; official = unchanged. cat = name of the catalog if it is not <name>.cat; source = checksum of the sources (build/sources.py). NEVER add Qualcomm's qcglink7280.inf: the phone resets with it.",
-  "boot": {"version": 3, "source": "9bfa6348225af8b8"},
+  "boot": {"version": 4, "source": "677a75cfcde7569c"},
   "packages": [
     {"name": "f6pep", "stage": 1, "cat": "qcpep.cat", "version": "1.0.8635.60", "source": "9f8cacc222fd00fd", "kind": "own", "what": "power, clocks and voltages: first, everything else depends on it"},
     {"name": "f6load", "stage": 2, "version": "1.0.6.0", "source": "aa87e26100cf4945", "kind": "own", "what": "firmware loader for Wi-Fi processor, graphics and video; shared cache"},
@@ -27,7 +27,7 @@
     {"name": "qcbtaddvscregistry7280", "stage": 2, "version": "1.0.4056.4400", "kind": "official", "what": "Bluetooth, second half"},
     {"name": "f6smmu", "stage": 2, "version": "1.0.4458.2605", "source": "80db50ee5cdf6be5", "kind": "patched", "what": "memory unit"},
     {"name": "f6iommu", "stage": 2, "version": "1.0.4458.2603", "source": "7293f083c5f8f779", "kind": "patched", "what": "layer above it"},
-    {"name": "f6gfxs", "stage": 3, "cat": "f6gfx.cat", "version": "31.0.148.55", "source": "18adb4b4d66563c0", "kind": "patched", "what": "graphics and screen; for the next start only, never while running"},
+    {"name": "f6gfxs", "stage": 3, "cat": "f6gfx.cat", "version": "31.0.148.59", "source": "47b3a32f0d8bac2f", "kind": "patched", "what": "graphics and screen; for the next start only, never while running"},
     {"name": "f6vid", "stage": 3, "version": "1.0.0.15", "source": "288267d0e8276a64", "kind": "own", "what": "video unit"},
     {"name": "f6snd", "stage": 2, "version": "1.0.0.16", "source": "853c343523e2aa53", "kind": "own", "what": "speakers"},
     {"name": "f6rpc", "stage": 2, "version": "1.0.0.5", "source": "d402742f6950dc63", "kind": "own", "what": "files for the sensor hub"},
