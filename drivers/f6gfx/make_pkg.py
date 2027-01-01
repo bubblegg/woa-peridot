@@ -284,16 +284,21 @@ if SCREEN:
     #    It gets the row of kind 19, an empty packet that no description here uses
     for r, old, new in ((0x313E70, 0x19, 0x0A), (0x313E74, 0, 128), (0x313E78, 65536, 128)): w = struct.unpack_from('<I', d, off(r))[0]; assert w == old, (hex(r), hex(w)); struct.pack_into('<I', d, off(r), new)
     # 2. The panel's reset belongs between "data lines up" and the first command. Three places send the set-up list (our panels: 15B1A0); in front of it now the driver's own adjustable step INTERNAL1_RESET
-    #    (set 0, see screen_power.py): value 0 = pin down, value 1 = pin up. Called like the other steps (1333f0): only when waiting is allowed (IRQL 0), device 134298, step 134388 (7F, set, component), callback +48
+    #    (set 0, see screen_power.py): value 0 = pin down, value 1 = pin up. Called like the other steps (1333f0): only when waiting is allowed (IRQL 0), device 134298, step 134388 (7F, set, component), callback +48.
+    #    A panel that is awake when it gets the reset takes no "wake up" (11) for 120 ms, a sleeping one only needs 5 (usual in the data sheets). It is awake at the first start (the boot firmware's
+    #    picture) and when the refresh rate changes: 42 02 0a stayed black then. The pin tells: up = awake, because every "off" puts it down. Only then 80 ms more, on top of the 45 of set 0
     AT, CALLS = 0x1E6A40, (0x15B1A0, 0x1428C0, 0x15DD98); BLr = lambda a, to: 0x94000000 | ((to - a) >> 2 & 0x3FFFFFF); page = lambda a, to, reg: 0x90000000 | ((to >> 12) - (a >> 12) & 3) << 29 | ((to >> 12) - (a >> 12) >> 2 & 0x7FFFF) << 5 | reg
-    c = [0xA9BB7BFD, 0xA90107E0, 0xA9020FE2, 0xA90353F3, 0xF90023F5, 0x910003FD, 0x2A0003F5,                      # keep x0-x3, x19-x21; w21 = display
-         ('page', 0x1E7000, 8), 0xF9400108, 0xD63F0100, 0x53001C08, 0x35000408,                                   # IRQL not 0: no reset
+    c = [0xA9BA7BFD, 0xA90107E0, 0xA9020FE2, 0xA90353F3, 0xF90023F5, 0x910003FD, 0x2A0003F5,                      # keep x0-x3, x19-x21; w21 = display
+         ('page', 0x1E7000, 8), 0xF9400108, 0xD63F0100, 0x53001C08, 0x350006C8,                                   # IRQL not 0: no reset
          0x2A1503E1, 0x52800020, ('call', 0x134298), 0xAA0003F3,                                                  # x19 = device
-         0x52800002, 0x2A1503E1, 0x52800020, ('call', 0x134388), 0x9268DC14, 0xB40002D3, 0xB40002A0,              # x20 = step of the core clock with set 0 instead of 3
-         ('page', 0x41E000, 8), 0xF9479108, 0xF9400508, 0xB4000228, 0xF9402515, 0xB40001F5,                       # x21 = callback +48
+         0x52800002, 0x2A1503E1, 0x52800020, ('call', 0x134388), 0x9268DC14, 0xB4000593, 0xB4000560,              # x20 = step of the core clock with set 0 instead of 3
+         ('page', 0x41E000, 8), 0xF9479108, 0xF9400508, 0xB40004E8, 0xF9402515, 0xB40004B5,                       # x21 = callback +48
+         0x52800028, 0xB90053E8, 0x52804082, 0xD2820001, 0x529A0000, 0x72A1E200, ('page', 0x1E7000, 8), 0xF9415108, 0xD63F0100, 0xB4000100,      # pin 13 at 0xF10D004 (MmMapIoSpaceEx); not readable = awake
+         0xB9400408, 0x12000508, 0xB90053E8, 0xD2820001, ('page', 0x1E7000, 8), 0xF9414508, 0xD63F0100,                                          # keep its level, MmUnmapIoSpace
          0xD2800002, 0xF90027E2, 0x52800023, 0xAA1403E1, 0xAA1303E0, 0xAA1503EF, ('page', 0x1E7000, 17), 0xF9432631, 0xD63F0220, 0xD63F01E0,
          0xF94027E2, 0x91000442, 0xF100085F, 0x54FFFE83,                                                          # the same with value 1
-         0xF94023F5, 0xA94353F3, 0xA9420FE2, 0xA94107E0, 0xA8C57BFD, ('jump', 0x15CD90)]
+         0xB94053E8, 0x34000088, 0x52871000, 0x72A00020, ('call', 0x13B398),                                      # was awake: 80000 us more
+         0xF94023F5, 0xA94353F3, 0xA9420FE2, 0xA94107E0, 0xA8C67BFD, ('jump', 0x15CD90)]
     c = [x if isinstance(x, int) else page(AT + 4 * i, x[1], x[2]) if x[0] == 'page' else (BLr if x[0] == 'call' else B)(AT + 4 * i, x[1]) for i, x in enumerate(c)]
     h, vs, va, rs, raw = next(s for s in SEC if s[2] == 0x2000); q = raw + AT - va; assert va + vs <= AT and AT + 4 * len(c) <= va + rs and not any(d[q:q + 4 * len(c)])
     d[q:q + 4 * len(c)] = struct.pack('<%dI' % len(c), *c); struct.pack_into('<I', d, h + 8, AT + 4 * len(c) - va)

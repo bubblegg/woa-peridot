@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.16
+- **Screen type `n16t_42_02_0a`: made for the black screen after a start.** With 2027.1.15 the noise is gone there, but the screen stayed dark after a start until it was switched off and on
+  with the power button. At a start the screen is still running when it gets its reset, and in that state it needs longer before it can be woken than after sleep. Now the driver looks
+  whether the screen was running and only then waits 80 ms more.
+- Tried on a phone with the type `n16t_36_0f_0b`: start, screen off and on, 60 and 120 Hz. Not confirmed on `n16t_42_02_0a` yet. Only the graphics driver is new (31.0.148.60).
 ## 2027.1.15
 - **Screen type `n16t_42_02_0a`: the noise should be gone.** The screen gets its picture compressed and needs a table that says how to unpack it. Android sends that table every time the
   screen is switched on, the graphics driver did not. The other two types have the full table in their own set-up, this one only has a summary: once it had slept or had a reset, it
