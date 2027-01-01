@@ -19,6 +19,7 @@ $list = Invoke-Phone 'for p in /dev/block/by-name/*; do r=$(readlink -f $p); ech
     ForEach-Object { $f = $_.Trim() -split '\s+'; if ($f.Count -eq 3) { [pscustomobject]@{ Name = $f[0]; Dev = $f[1]; Size = [long]$f[2] } } }
 $luns  = @($list | Where-Object { $_.Name -match '^sd[a-z]$' })
 $parts = @($list | Where-Object { $_.Name -notmatch '^sd[a-z]$' -and $_.Name -notmatch $Skip -and $_.Dev -notmatch '/(dm-|mapper/)' } | Sort-Object Size)   # dm-* (system, vendor, ...) are inside super
+if ($parts.Name -contains 'win' -and (Test-Path "$Out\gpt_sda_first1M.img")) { 'The phone is divided for Windows already. Looking for what is missing in the backup from before ...'; & "$PSScriptRoot\complete_backup.ps1" -Backup $Out -Adb $Adb; exit $LASTEXITCODE }
 if ($parts.Name -contains 'win') { 'STOP: this phone is divided for Windows already. Use the backup you made before that ("I already have one" in the installer window)'; exit 2 }
 $all = $parts.Count; $parts = @($parts | Where-Object { $_.Name -match $Only -and $_.Size -ge $MinMB * 1MB -and $_.Size -lt $MaxMB * 1MB })
 $need = ($parts | Measure-Object Size -Sum).Sum

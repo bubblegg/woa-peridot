@@ -5,6 +5,8 @@ img, part, rx, out = sys.argv[1:5]; f = open(img, 'rb')
 f.seek(12288); h = f.read(256)
 if h[:4] != b'0PLA': sys.exit('super.img has no partition table of its own. Is it a raw copy of the whole partition?')
 hs, ts = struct.unpack_from('<I', h, 8)[0], struct.unpack_from('<I', h, 44)[0]; f.seek(12288 + hs); T = f.read(ts)
+have, want = f.seek(0, 2), struct.unpack_from('<Q', T, struct.unpack_from('<I', h, 116)[0] + 16)[0]      # the table also says how large the whole thing is
+if have < want: sys.exit(f'super.img in the backup is cut off: it has only {have / 2**30:.1f} of {want / 2**30:.1f} GB. The copying was broken off. Repairing with the installer fetches it from the phone again')
 P, E = [struct.unpack_from('<III', h, 80 + 12 * i) for i in range(2)]; ext = []
 for i in range(P[1]):
     o = P[0] + i * P[2]

@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.8
+- **A backup that was broken off is noticed and completed.** The largest file, `super.img`, is copied last. When the copying stopped in the middle, the check still said
+  "BACKUP OK", and building the drivers ended later with `unpack_from requires a buffer`. Now every file is compared with the size in the phone's own partition table, and
+  *Repair the phone* first fetches what is missing from the phone, also when it is divided for Windows already.
+
 ## 2027.1.7
 - **Downloading the parts shows its progress to the end.** The last and largest part (the UEFI source, about 1.5 GB) ran without a sign of life and looked stuck after
   the graphics driver. A download that was broken off goes on where it can, and one that stands still is given up instead of waiting for ever.

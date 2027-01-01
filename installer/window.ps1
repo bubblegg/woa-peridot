@@ -162,7 +162,7 @@ function Read-Output {
     $t = [Text.Encoding]::UTF8.GetString($b, 0, $n); $ui.Log.AppendText(($t -replace 'EXIT=\d\s*', '')); $ui.Log.ScrollToEnd()
     if ($t -match 'NOW: (.+)') { Set-Note $Matches[1].Trim() '#8A5A00' }; if ($t -match 'phone found') { Set-Note 'The phone is connected. You can let go of the buttons; the rest runs by itself.' }
     if ($t -match 'NEED COMPILER') { $script:needCompiler = $true } elseif ($t -match 'compiler: installed') { $script:needCompiler = $false }
-    if ($t -match 'EXIT=(\d)') { $ok = $Matches[1] -eq '0'; $id = $jobId; $script:job = $null; $shared.Pause = $false; if ($id -eq 'backup' -and -not $ok -and $before) { $S.Backup = $before; $S.Done = $doneBefore; $ui.Backup.Text = $before; Save-Settings }; $script:before = ''
+    if ($t -match 'EXIT=(\d)') { $ok = $Matches[1] -eq '0'; $id = $jobId; $script:job = $null; $shared.Pause = $false; if ($id -eq 'backup' -and -not $ok -and $before -and $t -notmatch 'the copying was broken off') { $S.Backup = $before; $S.Done = $doneBefore; $ui.Backup.Text = $before; Save-Settings }; $script:before = ''
         if ($ok -and $undo[$id]) { $S.Done = @(@($S.Done) + $id | Select-Object -Unique); switch ($id) { 'backup' { $S.Checked = $S.Backup } 'win' { $S.WinKit = $S.Kit } 'room' { $S.Serial = $serial } }; Save-Settings }
         if ($id -like 'u_*') { Complete-Update $id $ok $t; return }; Show-Page; if ($ok) { Set-Note $(if ($id -in 'side', 'keep') { $(if ($t -match 'WINDOWS REMOVED') { 'Windows is removed. Now choose "Format data" in the recovery, then start Android.' } elseif ($id -eq 'keep') { 'The phone installs Windows now. Follow it on the phone; nothing is left to do here.' } else { 'Done.' }) } else { 'Done. Go on with "Next step".' }) '#1F4D36' } else { Set-Note 'That did not work. The last lines below say why. Nothing goes on by itself; you can try again.' '#7A2A2A'; if ($id -eq 'files' -and $needCompiler) { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, Windows asks for permission; you accept Microsoft's licence with it), then `"Prepare`" again." '#8A5A00' } } }
 }
@@ -245,7 +245,9 @@ function Start-Update {
     if ($fix -and $shared.Phone -notin 'fastboot', 'recovery', 'none') { Set-Note 'Bring the phone to fastboot (hold Volume Down while it starts) or to the recovery first.' '#7A4A12'; return }
     if ($fix -and -not (Confirm-It "This replaces the drivers, their settings and the start files of the phone's Windows. Windows itself, programs, files and accounts stay. What was still open on the phone is lost.`n`nRepair the phone?")) { return }
     New-Item -ItemType Directory -Force "$work\update" | Out-Null
-    $c = @("$ps installer\prepare.ps1"); if ($q) { $c += "`"$py`" -I build\get.py --yes", "$ps build\make_cert.ps1" }
+    # a file of the backup that is cut off would only show in the middle of building. The repair fetches it from the phone
+    $how = if ($fix) { "-Adb `"$(Get-Tool adb)`" -Fastboot `"$(Get-Tool fastboot)`"" } else { '-Check' }
+    $c = @("$ps installer\prepare.ps1", "$ps partition\complete_backup.ps1 -Backup `"$($S.Backup)`" $how"); if ($q) { $c += "`"$py`" -I build\get.py --yes", "$ps build\make_cert.ps1" }
     $clean = "if exist `"$ukit`" rmdir /s /q `"$ukit`""; if ($fix) { Start-Job1 u_kit ($c + $clean + "`"$py`" -I build\kit.py --backup `"$($S.Backup)`" --country $($S.Country) --out `"$ukit`""); return }      # a complete one; the rest: Complete-Update
     $c += $clean, "`"$py`" -I build\kit.py --backup `"$($S.Backup)`" --country $($S.Country) --out `"$ukit`" $(if (-not $boot) { '--no-boot ' })--update $($todo -join ' ')", "$ps installer\phone.ps1 -Send `"$ukit`" -Read `"$repFile`"", "rmdir /s /q `"$ukit`""
     Start-Job1 u_update $c
