@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.12
+- **The whole chip sleeps now.** In standby the main supply of the chip goes off and the memory goes to sleep, no longer only the cores. Needs the new start image, `f6pep` and `f6load`;
+  the update brings all three. It also works after hibernation and Fast Startup. Tried on one phone. If it makes trouble: [how to switch it off](docs/INSTALL.md#if-something-goes-wrong).
+- The Wi-Fi processor gets the sleep signals and the voltage that Android gives it, with the value that each phone's own chip asks for, and again after hibernation.
+
 ## 2027.1.11
 - **The screen gets a reset every time it is switched on, as in Android.** Without it the screen type `n16t_42_02_0a` came back with noise at full brightness after the screen was off,
   and after Fast Startup. Tried on a phone with the type `n16t_36_0f_0b`; on the other two types it is not confirmed yet. Comes with the graphics driver 31.0.148.55.

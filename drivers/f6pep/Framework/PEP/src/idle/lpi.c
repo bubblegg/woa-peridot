@@ -56,6 +56,9 @@ static lpi_catalog_t* catalog;
 static volatile LONG rejected_entries;
 static volatile LONG ignored_completions;
 static volatile LONG resume_failures;
+#if defined(PEP_TARGET_8635)
+static volatile LONG64 gic_done, gic_late, gic_empty; /* core sign-offs, see gic_sign_off_and_on; ends without interrupt */
+#endif
 
 BOOLEAN lpi_ready(VOID)
 {
@@ -105,8 +108,95 @@ VOID lpi_mutex_release(PKMUTEX mutex)
     lpi_io_leave();
 }
 
+#if defined(PEP_TARGET_8635)
+/* The interrupt controller the phone's hypervisor shows leaves it to the system to say "this core goes to sleep" and "awake again" (GICD_CTLR.DS is
+ * set, GICR_WAKER). Linux does that around every deep sleep (irq-gic-v3.c, gic_cpu_pm_notifier), Windows never does. Without it the hypervisor now and
+ * then keeps a core in a state in which it ends every deep sleep after some 10 us without any interrupt, up to 65,000 times per second (seen on core 4
+ * after pulling the cable, 2027-01-01; on cores 0 and 1 from the start on, see F6GicDxe), and the chip never rests.
+ * The whole handshake is done at once, on the core that goes to sleep last, right before it does: Windows reports the end of a shared sleep on the
+ * core that wakes FIRST, so a core left signed off here could stay deaf for ever. Parameters\CoreSignOff = 0 switches it off.
+ * That alone misses a stuck core that is never the last one (core 4 again, 155,000 empty ends in 100 s while core 0 went last): such a core always is
+ * the one that ends the shared sleep, and Windows calls complete() on it. It does the same there, but only when no interrupt waits for it. */
+#define GIC_DIST 0x17100000ull
+#define GIC_REDIST 0x17180000ull
+#define GIC_REDIST_STRIDE 0x40000u
+#define GIC_CORES 8u
+#define GIC_IGRPEN1 ARM64_SYSREG(3, 0, 12, 12, 7)
+#define GIC_HPPIR1 ARM64_SYSREG(3, 0, 12, 12, 2)
+#define GIC_NOTHING 1023u
+static volatile UCHAR* gic_redist;
+
+static VOID gic_map(ULONG processors)
+{
+    PHYSICAL_ADDRESS at;
+    volatile UCHAR* p;
+    ULONG control, i;
+    if (gic_redist || processors != GIC_CORES || registry_query_u_long(L"CoreSignOff", 1u) != 1u)
+        return;
+    at.QuadPart = GIC_DIST;
+    p = (volatile UCHAR*)MmMapIoSpaceEx(at, 0x1000u, PAGE_READONLY | PAGE_NOCACHE);
+    if (!p)
+        return;
+    control = READ_REGISTER_ULONG((volatile ULONG*)p);
+    MmUnmapIoSpace((PVOID)p, 0x1000u);
+    if (!(control & 0x40u)) /* the firmware does it itself */
+        return;
+    at.QuadPart = GIC_REDIST;
+    p = (volatile UCHAR*)MmMapIoSpaceEx(at, GIC_CORES * GIC_REDIST_STRIDE, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!p)
+        return;
+    for (i = 0u; i < GIC_CORES; ++i) /* GICR_TYPER, upper half: whose part this is */
+        if (READ_REGISTER_ULONG((volatile ULONG*)(p + i * GIC_REDIST_STRIDE + 0xCu)) != i << 8) {
+            MmUnmapIoSpace((PVOID)p, GIC_CORES * GIC_REDIST_STRIDE);
+            return;
+        }
+    gic_redist = p;
+}
+
+static BOOLEAN gic_wait(volatile ULONG* waker, ULONG want)
+{
+    for (ULONG n = 0u; n < 1000u; ++n) {
+        if ((READ_REGISTER_ULONG(waker) & 4u) == want)
+            return TRUE;
+        KeStallExecutionProcessor(1u);
+    }
+    return FALSE;
+}
+
+/* Interrupts are off already; kept off here in any case. */
+static VOID gic_sign_off_and_on(VOID)
+{
+    ULONG64 daif, group, mpidr = (ULONG64)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 0, 5));
+    ULONG core = (ULONG)(mpidr >> 8) & 0xFFu, v;
+    volatile ULONG* waker;
+    BOOLEAN ok;
+    if (!gic_redist || core >= GIC_CORES)
+        return;
+    waker = (volatile ULONG*)(gic_redist + core * GIC_REDIST_STRIDE + 0x14u);
+    daif = (ULONG64)_ReadStatusReg(ARM64_SYSREG(3, 3, 4, 2, 1));
+    _disable();
+    group = (ULONG64)_ReadStatusReg(GIC_IGRPEN1);
+    _WriteStatusReg(GIC_IGRPEN1, 0);
+    __isb(_ARM64_BARRIER_SY);
+    v = READ_REGISTER_ULONG(waker);
+    WRITE_REGISTER_ULONG(waker, v | 2u);
+    ok = gic_wait(waker, 4u);
+    WRITE_REGISTER_ULONG(waker, v & ~2u);
+    ok = gic_wait(waker, 0u) && ok;
+    _WriteStatusReg(GIC_IGRPEN1, (__int64)group);
+    __isb(_ARM64_BARRIER_SY);
+    _WriteStatusReg(ARM64_SYSREG(3, 3, 4, 2, 1), (__int64)daif);
+    InterlockedIncrement64(&gic_done);
+    if (!ok)
+        InterlockedIncrement64(&gic_late);
+}
+#endif
+
 VOID lpi_init(ULONG processors)
 {
+#if defined(PEP_TARGET_8635)
+    gic_map(processors);
+#endif
     if (processors && processors <= LPI_PROCESSORS &&
         registry_query_u_long(L"CpuIdleEnable", PEP_CPU_DEFAULT_ENABLE) == 1u) {
         processor_count = processors;
@@ -306,6 +396,10 @@ static VOID observe_pre_execute(PPEP_PPM_LPI_PRE_EXECUTE request)
         if (request->CoordinatedStates && request->CoordinatedStates[0] < 4u)
             InterlockedIncrement64(&pre_platform_mask_hits[request->CoordinatedStates[0]]);
     }
+#if defined(PEP_TARGET_8635)
+    if (n <= 4 || !(n & 0xFF))
+        TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "lpi: %I64d shared entries, signed off and on %I64d times, %I64d of them late, %I64d empty ends", n, gic_done, gic_late, gic_empty);
+#endif
     if (n <= 4 || !(n & 0xFFFF))
         TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_PPM,
                     "lpi: pre-execute total=%I64d coordinated=%I64d first=[%I64d %I64d %I64d] "
@@ -374,6 +468,9 @@ static NTSTATUS prepare(PPEP_PPM_LPI_PRE_EXECUTE request)
             status = STATUS_DEVICE_BUSY;
             goto rollback;
         }
+#if defined(PEP_TARGET_8635)
+        hw_backend_win_sleep_level(root > 0u); /* the firmware's shared levels: L3Cluster.D4, then Chip.E3 and Chip.F1, if it has them */
+#endif
         if (!hw_backend_win_sleep_enter()) {
             molokai_transport_idle_end();
             status = STATUS_DEVICE_BUSY;
@@ -390,6 +487,9 @@ static NTSTATUS prepare(PPEP_PPM_LPI_PRE_EXECUTE request)
         ++state->requests;
         InterlockedExchange(&state->phase, 1);
     }
+#if defined(PEP_TARGET_8635)
+    gic_sign_off_and_on();
+#endif
     status = STATUS_SUCCESS;
     goto done;
 rollback:
@@ -412,6 +512,7 @@ done:
 
 static VOID complete(PPEP_PPM_LPI_COMPLETE request)
 {
+    BOOLEAN ended = FALSE;
     if (!request->CoordinatedStateCount)
         return; /* one core alone: prepare() took nothing */
     if (!read_enter())
@@ -434,6 +535,7 @@ static VOID complete(PPEP_PPM_LPI_COMPLETE request)
             continue;
         }
         if (state->owns_io) {
+            ended = TRUE;
             BOOLEAN restored = hw_backend_win_sleep_exit();
             BOOLEAN quiescent = hw_backend_win_idle_quiescent();
             BOOLEAN reopened = hw_backend_idle_end(state->backend_serial) != 0;
@@ -453,6 +555,14 @@ static VOID complete(PPEP_PPM_LPI_COMPLETE request)
     }
 done:
     read_leave();
+#if defined(PEP_TARGET_8635)
+    if (ended && ((ULONG)_ReadStatusReg(GIC_HPPIR1) & 0xFFFFFFu) == GIC_NOTHING) {
+        InterlockedIncrement64(&gic_empty);
+        gic_sign_off_and_on();
+    }
+#else
+    UNREFERENCED_PARAMETER(ended);
+#endif
 }
 
 BOOLEAN lpi_notify(PVOID processor, ULONG notification, PVOID data, BOOLEAN* accepted)

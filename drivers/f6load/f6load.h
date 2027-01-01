@@ -10,3 +10,6 @@ NTSTATUS video_call(const ULONG64* in, ULONG64* out); /* 11 values, 4 back */
 NTSTATUS cache_start(WDFDEVICE dev);
 VOID cache_stop(VOID);
 VOID cache_wake(VOID);
+NTSTATUS wifi_start(WDFDEVICE dev);
+VOID wifi_stop(VOID);
+VOID wifi_loaded(VOID); /* the Wi-Fi processor has started */

@@ -4,6 +4,7 @@
 #include "ufs_native_program.h"
 #include "hw_backend_windows_wdf.h"
 #include "hw_win.h"
+#include "storage_device.h"
 #include "mmio_win.h"
 #include "rsc_d0_map_win.h"
 #include "gic_d0_map_win.h"
@@ -1346,11 +1347,40 @@ static int sleep_quiescent(void* context)
     return instance && instance->io.owners == context && hw_backend_win_idle_quiescent();
 }
 
+#if defined(PEP_TARGET_8635)
+static void chip_sleep_enter(owners_t* o);
+static void chip_sleep_show(owners_t* o);
+static void chip_ungate(owners_t* o);
+static void chip_woke(BOOLEAN deep);
+static BOOLEAN chip_was_deep(void);
+static BOOLEAN chip_entered(void);
+#endif
+
+#if defined(PEP_TARGET_8635)
+/* Said right before hw_backend_win_sleep_enter, by the same core: does the level Windows chose include the whole chip? */
+static BOOLEAN g_chip_level;
+VOID hw_backend_win_sleep_level(BOOLEAN whole_chip)
+{
+    g_chip_level = whole_chip;
+}
+#endif
+
 BOOLEAN hw_backend_win_sleep_enter(VOID)
 {
     win_backend_instance_t* instance = g_win_backend;
+#if defined(PEP_TARGET_8635)
+    if (lpi_io_exclusive() && !hw_backend_ready() && instance && instance->io.owners)
+        chip_sleep_enter(instance->io.owners);
+    if (lpi_io_exclusive() && !hw_backend_ready() && instance && instance->io.owners) {
+        if (rpmh_sleep_enter(&instance->io.owners->sleep))
+            return TRUE;
+        chip_ungate(instance->io.owners);
+    }
+    return FALSE;
+#else
     return lpi_io_exclusive() && !hw_backend_ready() && instance && instance->io.owners &&
            rpmh_sleep_enter(&instance->io.owners->sleep);
+#endif
 }
 
 BOOLEAN hw_backend_win_sleep_exit(VOID)
@@ -1359,8 +1389,16 @@ BOOLEAN hw_backend_win_sleep_exit(VOID)
     owners_t* owner = instance ? instance->io.owners : NULL;
     if (!lpi_io_exclusive() || hw_backend_ready() || !owner || !owner->sleep.frozen)
         return FALSE;
-    if (rpmh_sleep_exit(&owner->sleep))
+#if defined(PEP_TARGET_8635)
+    chip_woke(chip_was_deep());
+    chip_ungate(owner); /* first of all: nothing else runs yet, and the storage is needed for everything */
+#endif
+    if (rpmh_sleep_exit(&owner->sleep)) {
+#if defined(PEP_TARGET_8635)
+        chip_sleep_show(owner);
+#endif
         return TRUE;
+    }
     /* A changed wake image cannot establish which votes firmware restored. Keep the
      * last ACTIVE completion intact; sleep diagnostics describe this failure. */
     owner->rpmh_write_fence.quarantined = 1u;
@@ -3083,6 +3121,482 @@ static void bus_hand_over(owners_t* o)
 }
 #endif
 
+#if defined(PEP_TARGET_8635)
+/* Whole-chip sleep (Android's cx-ret and llcc-off). The cores' firmware starts the lists "before sleep" / "after waking" of our request channel; what
+ * is not in them stays as it is. Nobody here ever voted cx, mx and the main clock xo, so they stood at the boot firmware's level, asleep too.
+ * Parameters\ChipSleep: 2 or missing = take the supplies down when nothing needs them, 1 = only note which clocks still run when all cores go to sleep,
+ * 0 = off. Read again every 5 s with the next memory vote, no restart needed. */
+#define CHIP_PLL_VOTES 0x52020u
+#define CHIP_PLL0_MODE 0x0u
+#define CHIP_PLL4_MODE 0x4000u
+#define CHIP_CLOCK_WORDS 8u
+static const struct { const char* name; uint32_t level; } chip_rail[] = {{"cx.lvl", 16u}, {"mx.lvl", 16u}, {"xo.lvl", 0u}}; /* Android: 16 retention */
+static struct {
+    ULONG mode, entries, deep, held;
+    ULONGLONG next;
+    BOOLEAN ready, entered, was_deep;
+    uint32_t address[RTL_NUMBER_OF(chip_rail)], active[RTL_NUMBER_OF(chip_rail)], asleep[RTL_NUMBER_OF(chip_rail)];
+    uint32_t needs[CHIP_CLOCK_WORDS];   /* clocks that forbid it */
+    uint32_t ours[CHIP_CLOCK_WORDS];    /* those of storage and USB, which we stop ourselves */
+    uint32_t running[CHIP_CLOCK_WORDS], shown[CHIP_CLOCK_WORDS];
+    uint32_t other[6], other_shown[6];
+} g_chip;
+static const uint32_t chip_other[6] = {0x77004u, 0x39004u, 0x0u, 0x4000u, 0x52020u, 0x77030u}; /* ufs switch, usb switch, pll 0, pll 4, pll votes, ufs axi source */
+
+/* Storage and USB. Nobody under Windows stops their clocks, and the chip's supply must not go down while they run. They stop only while every core is
+ * asleep and both controllers are idle; order of Android's drivers (ufs-qcom, dwc3-msm), back in the opposite order.
+ * Storage is idle: storufs itself puts the link to sleep after every burst of work (last link command 0x17, 0x18 wakes it) and nothing is pending. Falling
+ * asleep takes 13 us, at most 58 (f6dev\ufs_sleep_time.ps1), and then shows in the interrupt status, which nobody can clear while all cores are here:
+ * so look, wait 150 us and look again. The pause also is the time the memory chip may still need its reference clock. The note "a transfer has
+ * finished" (bit 0) counts only while its interrupt is enabled: Windows switches all of them off when storage rests, and a note set just before then
+ * stays for the whole sleep (103 s seen), with nothing open.
+ * USB is idle: stopped in both roles (host command bit 0, device control bit 31), as without a cable.
+ * Clocks that come from the links themselves (wait = 0) never tell whether they stopped. */
+#define CHIP_UFS 0x01D84000ull
+#define CHIP_USB 0x0A600000ull
+#define CHIP_UFS_SETTLE 150u
+static struct { const char* const name; const uint32_t wait; uint32_t offset, was; } chip_stop[] = {
+    {"gcc_ufs_phy_tx_symbol_0_clk", 0u}, {"gcc_ufs_phy_rx_symbol_0_clk", 0u}, {"gcc_ufs_phy_rx_symbol_1_clk", 0u}, {"gcc_ufs_phy_unipro_core_clk", 1u},
+    {"gcc_ufs_phy_ice_core_clk", 1u}, {"gcc_ufs_phy_phy_aux_clk", 1u}, {"gcc_ufs_phy_axi_clk", 1u}, {"gcc_aggre_ufs_phy_axi_clk", 1u},
+    {"gcc_ufs_phy_ahb_clk", 1u}, {"gcc_usb3_prim_phy_pipe_clk", 0u}, {"gcc_usb3_prim_phy_aux_clk", 1u}, {"gcc_usb3_prim_phy_com_aux_clk", 1u},
+    {"gcc_usb30_prim_mock_utmi_clk", 1u}, {"gcc_usb30_prim_master_clk", 1u}, {"gcc_aggre_usb3_prim_axi_clk", 1u}, {"gcc_cfg_noc_usb3_prim_axi_clk", 1u}};
+/* Left on by the boot firmware for nobody: serial units 0 and 5 of the first group (a80000: analog sound switch and vibration motor, a94000: Android's
+ * text console), which no driver of ours uses, and the processor's own vote for one PCIe clock. PCIe belongs to the Wi-Fi processor, which votes for its
+ * clocks itself. Only the processor's votes are taken back here, so nothing of the others can stop. */
+static const char* const chip_unused[] = {"gcc_pcie_0_phy_rchng_clk", "gcc_qupv3_wrap0_s0_clk", "gcc_qupv3_wrap0_s5_clk"};
+static struct {
+    volatile UCHAR *ufs, *usb;
+    uint32_t pll_votes, stopped; /* stopped: the first n of chip_stop */
+    uint32_t seen[9], seen_shown[9]; /* ufs command, interrupt status, doorbell, task doorbell, status, enable; usb host command, device control; ufs interrupts enabled */
+    ULONG late; /* clocks or generators that did not come back in time */
+    uint32_t runs_on, runs_on_was; /* bits of chip_stop that did not report a stop, the word of the last one before */
+    BOOLEAN ready, asleep, pll_dropped, unused_done;
+} g_gate;
+
+/* What ended the sleep, for the record: the interrupt that waits at the processor's own interface. And a brake: when it keeps coming back at once, the
+ * supplies are left alone for 5 s instead of trying thousands of times a second. */
+#define CHIP_HPPIR1 ARM64_SYSREG(3, 0, 12, 12, 2)
+static struct {
+    LONGLONG begin, pause_until, asleep_us, last_us;
+    ULONG id[8], count[8], others, quick, pauses;
+} g_woke;
+static LONGLONG chip_us(void)
+{
+    LARGE_INTEGER rate, now = KeQueryPerformanceCounter(&rate);
+    return now.QuadPart / rate.QuadPart * 1000000 + now.QuadPart % rate.QuadPart * 1000000 / rate.QuadPart;
+}
+static void chip_woke(BOOLEAN deep)
+{
+    LONGLONG now = chip_us(), slept = now - g_woke.begin;
+    ULONG i, id = (ULONG)_ReadStatusReg(CHIP_HPPIR1) & 0xFFFFFFu;
+    if (!chip_entered())
+        return;
+    g_woke.asleep_us += slept;
+    g_woke.last_us = slept;
+    for (i = 0u; i < RTL_NUMBER_OF(g_woke.id); ++i)
+        if (!g_woke.count[i] || g_woke.id[i] == id) {
+            g_woke.id[i] = id;
+            ++g_woke.count[i];
+            break;
+        }
+    if (i == RTL_NUMBER_OF(g_woke.id))
+        ++g_woke.others;
+    if (!deep)
+        return;
+    g_woke.quick = slept < 2000 ? g_woke.quick + 1u : 0u;
+    if (g_woke.quick >= 32u) {
+        g_woke.quick = 0u;
+        ++g_woke.pauses;
+        g_woke.pause_until = now + 5000000;
+    }
+}
+
+static const gcc_clock_t* chip_clock(const char* name)
+{
+    uint32_t i;
+    for (i = 0u; i < gcc_clock_cnt; ++i)
+        if (gcc_clocks[i].controller == CLOCK_CTL_GCC && !strcmp(gcc_clocks[i].name, name))
+            return &gcc_clocks[i];
+    return NULL;
+}
+
+static BOOLEAN chip_wait(owners_t* o, uint32_t offset, uint32_t bit, uint32_t want, ULONG microseconds)
+{
+    uint32_t v;
+    for (;;) {
+        if (gcc_read(o, offset, &v) && (v & bit) == want)
+            return TRUE;
+        if (!microseconds--)
+            return FALSE;
+        KeStallExecutionProcessor(1u);
+    }
+}
+
+/* Passive, owner lock held, once. */
+static void chip_unused_off(owners_t* o)
+{
+    uint32_t i, off = 0u, left = 0u;
+    g_gate.unused_done = TRUE;
+    for (i = 0u; i < RTL_NUMBER_OF(chip_unused); ++i) {
+        const gcc_clock_t* clock = chip_clock(chip_unused[i]);
+        uint32_t v;
+        if (!clock || !clock->vote_offset || !gcc_read(o, clock->vote_offset, &v) || !(v & clock->vote_mask))
+            continue;
+        (void)gcc_write(o, clock->vote_offset, v & ~clock->vote_mask);
+        KeMemoryBarrier();
+        ++off;
+        if (!chip_wait(o, clock->cbcr_offset, 0x80000000u, 0x80000000u, 50u))
+            ++left;
+    }
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: %lu unused clocks given back, %lu still run for others", (ULONG)off, (ULONG)left);
+}
+
+/* Status of both controllers. Their clocks run here: only we stop them, and only between chip_gate and chip_ungate. */
+static BOOLEAN chip_idle(owners_t* o)
+{
+    uint32_t i, v;
+    for (i = 0u; i < RTL_NUMBER_OF(g_gate.seen); ++i)
+        g_gate.seen[i] = MAXULONG;
+    if (!g_gate.ready)
+        return FALSE;
+    for (i = 0u; i < RTL_NUMBER_OF(chip_stop); ++i) /* a controller without clock must not be read */
+        if (chip_stop[i].wait && (!gcc_read(o, chip_stop[i].offset, &v) || (v & 0x80000000u)))
+            return FALSE;
+    g_gate.seen[0] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x90u));
+    g_gate.seen[1] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x20u));
+    g_gate.seen[2] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x58u));
+    g_gate.seen[3] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x78u));
+    g_gate.seen[4] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x30u));
+    g_gate.seen[5] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x34u));
+    g_gate.seen[6] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.usb + 0x20u));
+    g_gate.seen[7] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.usb + 0xC704u));
+    g_gate.seen[8] = READ_REGISTER_ULONG((volatile ULONG*)(g_gate.ufs + 0x24u));
+    return (g_gate.seen[0] & 0xFFu) == 0x17u && !(g_gate.seen[1] & (g_gate.seen[8] | ~1u)) && !g_gate.seen[2] && !g_gate.seen[3] && (g_gate.seen[4] & 0x70Fu) == 0x10Fu &&
+           (g_gate.seen[5] & 1u) && !(g_gate.seen[6] & 1u) && !(g_gate.seen[7] & 0x80000000u);
+}
+
+/* Last core, interrupts off, chip_idle said yes. FALSE: the caller goes the normal way and chip_ungate brings back what was stopped. */
+static BOOLEAN chip_gate(owners_t* o)
+{
+    uint32_t i;
+    KeStallExecutionProcessor(CHIP_UFS_SETTLE);
+    if (!chip_idle(o))
+        return FALSE;
+    for (i = 0u; i < RTL_NUMBER_OF(chip_stop); ++i)
+        if (!gcc_read(o, chip_stop[i].offset, &chip_stop[i].was))
+            return FALSE;
+    for (i = 0u; i < RTL_NUMBER_OF(chip_stop); ++i) {
+        g_gate.stopped = i + 1u;
+        (void)gcc_write(o, chip_stop[i].offset, chip_stop[i].was & ~1u);
+        KeMemoryBarrier();
+        /* Android does not ask whether these stopped either (BRANCH_HALT_VOTED: others may use them too), it gives them 10 us. Only noted here. */
+        if (chip_stop[i].wait && !chip_wait(o, chip_stop[i].offset, 0x80000000u, 0x80000000u, 10u)) {
+            g_gate.runs_on |= 1u << i;
+            g_gate.runs_on_was = chip_stop[i].was;
+        }
+    }
+    return TRUE;
+}
+
+static void chip_ungate(owners_t* o)
+{
+    if (g_gate.pll_dropped) {
+        (void)gcc_write(o, CHIP_PLL_VOTES, g_gate.pll_votes);
+        KeMemoryBarrier();
+        if (((g_gate.pll_votes & 1u) && !chip_wait(o, CHIP_PLL0_MODE, 0x80000000u, 0x80000000u, 1000u)) ||
+            ((g_gate.pll_votes & 0x10u) && !chip_wait(o, CHIP_PLL4_MODE, 0x80000000u, 0x80000000u, 1000u)))
+            ++g_gate.late;
+        g_gate.pll_dropped = FALSE;
+    }
+    while (g_gate.stopped) {
+        uint32_t i = --g_gate.stopped;
+        (void)gcc_write(o, chip_stop[i].offset, chip_stop[i].was);
+        KeMemoryBarrier();
+        if (chip_stop[i].wait && (chip_stop[i].was & 1u) && !chip_wait(o, chip_stop[i].offset, 0x80000000u, 0u, 200u))
+            ++g_gate.late;
+    }
+}
+
+/* A clock that runs only because another processor of the chip votes for it is that processor's business: it has its own sleep list and keeps the supply
+ * up as long as it needs it. */
+static BOOLEAN chip_clock_foreign(owners_t* o, const gcc_clock_t* clock, uint32_t cbcr)
+{
+    uint32_t v;
+    return clock->vote_offset && !(cbcr & 1u) && gcc_read(o, clock->vote_offset, &v) && !(v & clock->vote_mask);
+}
+
+/* Every running clock forbids it (screen, graphics, video, serial ports in use ...), except the ones named here: the 32 kHz ones, the boot code's memory,
+ * the frames of the serial groups, which stand still without a unit, and the links' own clocks, see chip_stop. */
+static BOOLEAN chip_clock_needs(const char* name)
+{
+    size_t n = strlen(name);
+    if (n > 9u && !strcmp(name + n - 9u, "sleep_clk"))
+        return FALSE;
+    return !(strstr(name, "boot_rom") || strstr(name, "_symbol_") || strstr(name, "phy_pipe_clk") || strstr(name, "qupv3_wrap0_core") ||
+             strstr(name, "qupv3_wrap1_core") || strstr(name, "qupv3_wrap_0_") || strstr(name, "qupv3_wrap_1_"));
+}
+
+/* The wake controller (PDC, device tree interrupt-controller@b220000) watches the lines that may wake the chip while the normal interrupt controller has
+ * no supply. Nobody sets it up under Windows, so the button could not end a sleep of the whole chip. As Android's qcom-pdc does from version 3.2 on:
+ * one word per line at 0x110, bits 0-2 kind of signal (4 = high level), bit 3 = on. Line 1 is the power chip's interrupt (SPI 481), which carries the
+ * buttons. Without it the supplies are never taken down. Looked at again each time: hibernation clears it. */
+#define CHIP_PDC 0x0B220000ull
+static const struct { uint32_t line, kind; } chip_wake[] = {{1u, 4u}};
+static struct { volatile UCHAR* base; BOOLEAN refused, ready; } g_wake;
+static void chip_wake_lines(void)
+{
+    uint32_t i, now, want;
+    BOOLEAN ok = TRUE;
+    if (g_wake.refused)
+        return;
+    if (!g_wake.base) {
+        PHYSICAL_ADDRESS at;
+        at.QuadPart = CHIP_PDC;
+        g_wake.base = (volatile UCHAR*)MmMapIoSpaceEx(at, 0x2000u, PAGE_READWRITE | PAGE_NOCACHE);
+        if (!g_wake.base)
+            return;
+        now = READ_REGISTER_ULONG((volatile ULONG*)(g_wake.base + 0x1000u));
+        TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: wake controller version %08lX", (ULONG)now);
+        if (now < 0x00030200u || now >= 0x00040000u) {
+            g_wake.refused = TRUE;
+            return;
+        }
+    }
+    for (i = 0u; i < RTL_NUMBER_OF(chip_wake); ++i) {
+        volatile ULONG* word = (volatile ULONG*)(g_wake.base + 0x110u + 4u * chip_wake[i].line);
+        now = READ_REGISTER_ULONG(word);
+        want = (now & ~0xFu) | chip_wake[i].kind | 8u;
+        if (now == want)
+            continue;
+        WRITE_REGISTER_ULONG(word, want);
+        TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: wake line %lu %08lX -> %08lX reads %08lX", (ULONG)chip_wake[i].line, (ULONG)now, (ULONG)want,
+                    (ULONG)READ_REGISTER_ULONG(word));
+        if (READ_REGISTER_ULONG(word) != want)
+            ok = FALSE;
+    }
+    g_wake.ready = ok;
+}
+
+/* The boot firmware also asked for buses that no driver here ever votes for (Poco F6: LP0, the sound processor's way, and SN2, storage's), so they
+ * were missing from the lists and kept the memory and with it the whole chip awake. Linux takes such votes back in sleep as well. Here they enter the
+ * lists with the value they have: nothing changes awake or in light sleep, only whole-chip sleep withdraws them (sleep_value). Passive, owner lock held. */
+static BOOLEAN chip_boot_votes(owners_t* o)
+{
+    uint32_t b;
+    for (b = 0u; b < o->bus.bcm_cnt; ++b) {
+        tcs_command_t tcs;
+        uint32_t resp = 0u;
+        KIRQL irql;
+        BOOLEAN known, ok;
+        if (!o->bus.bcms[b].address_known)
+            continue;
+        KeAcquireSpinLock(&o->sleep_lock, &irql);
+        known = rpmh_sleep_has_active(&o->sleep, o->bus.bcms[b].address) != 0;
+        KeReleaseSpinLock(&o->sleep_lock, irql);
+        if (known)
+            continue;
+        RtlZeroMemory(&tcs, sizeof(tcs));
+        tcs.address = o->bus.bcms[b].address;
+        tcs.read = 1u;
+        if (rpmh_read_sequence(o, rpmh_submit_single_read, RPMH_CLIENT_READ, &tcs, 1u, &resp, NULL) != TCS_OK)
+            return FALSE;
+        if (!(resp & BCM_VALID))
+            continue;
+        tcs.data = resp & ~BCM_COMMIT;
+        tcs.read = 0u;
+        KeAcquireSpinLock(&o->sleep_lock, &irql);
+        ok = rpmh_sleep_has_active(&o->sleep, tcs.address) ||
+             (rpmh_sleep_record(&o->sleep, &tcs, 1u) && rpmh_sleep_vote(&o->sleep, tcs.address, tcs.data, 1, o->bus.bcms[b].clk_id));
+        KeReleaseSpinLock(&o->sleep_lock, irql);
+        TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: left by the boot firmware: %s %05lX = %08lX, withdrawn in whole-chip sleep ok=%u",
+                    o->bus.bcms[b].name, (ULONG)tcs.address, (ULONG)tcs.data, ok);
+        if (!ok)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* Passive, owner lock held, after a vote that was sent. */
+static void chip_sleep_refresh(owners_t* o)
+{
+    static uint64_t epoch;
+    static uint32_t generation;
+    static BOOLEAN votes_done;
+    ULONGLONG now = KeQueryInterruptTime();
+    ULONG mode, i;
+    /* The request channel is new: first start, or back from hibernation and Fast Startup. The boot firmware has run again, so everything it leaves
+     * behind has to be looked at again. */
+    if (epoch != o->sleep.epoch || generation != o->sleep.generation) {
+        epoch = o->sleep.epoch;
+        generation = o->sleep.generation;
+        g_chip.ready = g_gate.unused_done = votes_done = FALSE;
+        g_chip.next = 0u;
+    }
+    if (now < g_chip.next)
+        return;
+    g_chip.next = now + 5ull * 10000000ull;
+    storage_device_save();
+    mode = registry_query_u_long(L"ChipSleep", 2u);
+    if (mode >= 2u)
+        chip_wake_lines();
+    if (mode && !g_chip.ready) {
+        for (i = 0u; i < RTL_NUMBER_OF(chip_rail); ++i) {
+            cmddb_entry_t entry;
+            tcs_command_t tcs;
+            uint32_t resp = 0u, k, level = 0u;
+            if (!cmd_db_lookup(o->cmd_db, o->cmd_db_bytes, chip_rail[i].name, &entry) || !entry.aux_data || (entry.address >> 16) != 3u)
+                return;
+            for (k = 0u; k < entry.aux_length / 2u; ++k) {
+                level = entry.aux_data[2u * k] | (uint32_t)entry.aux_data[2u * k + 1u] << 8;
+                if (level >= chip_rail[i].level)
+                    break;
+            }
+            RtlZeroMemory(&tcs, sizeof(tcs));
+            tcs.address = entry.address;
+            tcs.read = 1u;
+            if (level < chip_rail[i].level || rpmh_read_sequence(o, rpmh_submit_single_read, RPMH_CLIENT_READ, &tcs, 1u, &resp, NULL) != TCS_OK ||
+                resp < k || resp >= entry.aux_length / 2u)
+                return;
+            g_chip.address[i] = entry.address;
+            g_chip.active[i] = resp;
+            g_chip.asleep[i] = k;
+            TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: %s %05lX stands at step %lu, asleep %lu", chip_rail[i].name, (ULONG)entry.address,
+                        (ULONG)resp, (ULONG)k);
+        }
+        for (i = 0u; i < gcc_clock_cnt && i < 32u * CHIP_CLOCK_WORDS; ++i)
+            if (gcc_clocks[i].controller == CLOCK_CTL_GCC && gcc_clocks[i].cbcr_offset && chip_clock_needs(gcc_clocks[i].name))
+                g_chip.needs[i / 32u] |= 1u << (i % 32u);
+        for (i = 0u; i < gcc_clock_cnt && i < 32u * CHIP_CLOCK_WORDS; ++i) {
+            uint32_t k;
+            for (k = 0u; k < RTL_NUMBER_OF(chip_stop); ++k)
+                if (gcc_clocks[i].controller == CLOCK_CTL_GCC && !strcmp(gcc_clocks[i].name, chip_stop[k].name))
+                    g_chip.ours[i / 32u] |= 1u << (i % 32u);
+        }
+        {
+            PHYSICAL_ADDRESS at;
+            BOOLEAN all = TRUE;
+            for (i = 0u; i < RTL_NUMBER_OF(chip_stop); ++i) {
+                const gcc_clock_t* clock = chip_clock(chip_stop[i].name);
+                chip_stop[i].offset = clock ? clock->cbcr_offset : 0u;
+                if (!chip_stop[i].offset) {
+                    TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: clock %s is not in the table", chip_stop[i].name);
+                    all = FALSE;
+                }
+            }
+            at.QuadPart = CHIP_UFS;
+            if (!g_gate.ufs)
+                g_gate.ufs = (volatile UCHAR*)MmMapIoSpaceEx(at, 0x1000u, PAGE_READONLY | PAGE_NOCACHE);
+            at.QuadPart = CHIP_USB;
+            if (!g_gate.usb)
+                g_gate.usb = (volatile UCHAR*)MmMapIoSpaceEx(at, 0xD000u, PAGE_READONLY | PAGE_NOCACHE);
+            g_gate.ready = all && g_gate.ufs && g_gate.usb;
+        }
+        g_chip.ready = TRUE;
+    }
+    if (mode && g_chip.ready && !votes_done) {
+        votes_done = chip_boot_votes(o);
+        if (!votes_done)
+            return;
+    }
+    if (mode >= 2u && g_chip.ready && !g_gate.unused_done)
+        chip_unused_off(o);
+    if (mode != g_chip.mode)
+        TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: whole-chip sleep mode %lu -> %lu", g_chip.mode, mode);
+    g_chip.mode = mode;
+}
+
+/* All cores are going to sleep, this is the last one, interrupts off: only register reads and the lists in memory. */
+static void chip_sleep_enter(owners_t* o)
+{
+    uint32_t need = 0u, i, v;
+    BOOLEAN deep;
+    g_chip.was_deep = FALSE;
+    g_chip.entered = g_chip.mode && g_chip.ready && g_chip_level; /* firmware without the whole-chip levels: never */
+    if (!g_chip.entered) {
+        (void)rpmh_sleep_depth(&o->sleep, 0);
+        return;
+    }
+    ++g_chip.entries;
+    g_gate.asleep = chip_idle(o);
+    RtlZeroMemory(g_chip.running, sizeof(g_chip.running));
+    for (i = 0u; i < gcc_clock_cnt && i < 32u * CHIP_CLOCK_WORDS; ++i)
+        if (gcc_clocks[i].controller == CLOCK_CTL_GCC && gcc_clocks[i].cbcr_offset) {
+            if (!gcc_read(o, gcc_clocks[i].cbcr_offset, &v) || (!(v & 0x80000000u) && !chip_clock_foreign(o, &gcc_clocks[i], v)))
+                g_chip.running[i / 32u] |= 1u << (i % 32u);
+        }
+    for (i = 0u; i < CHIP_CLOCK_WORDS; ++i)
+        need |= g_chip.running[i] & g_chip.needs[i] & ~g_chip.ours[i];
+    for (i = 0u; i < RTL_NUMBER_OF(chip_other); ++i)
+        if (!gcc_read(o, chip_other[i], &g_chip.other[i]))
+            g_chip.other[i] = MAXULONG;
+    if (!g_gate.asleep)
+        need = 1u;
+    deep = g_chip.mode >= 2u && !need && g_wake.ready && chip_us() >= g_woke.pause_until && chip_gate(o);
+    for (i = 0u; deep && i < RTL_NUMBER_OF(chip_rail); ++i)
+        deep = rpmh_sleep_rail(&o->sleep, g_chip.address[i], g_chip.active[i], g_chip.asleep[i]) != 0;
+    if (need)
+        ++g_chip.held;
+    if (!deep)
+        chip_ungate(o);
+    if (rpmh_sleep_depth(&o->sleep, deep) && deep) {
+        ++g_chip.deep;
+        g_chip.was_deep = TRUE;
+        if (gcc_read(o, CHIP_PLL_VOTES, &g_gate.pll_votes) && g_gate.pll_votes) {
+            g_gate.pll_dropped = TRUE;
+            (void)gcc_write(o, CHIP_PLL_VOTES, 0u);
+            KeMemoryBarrier();
+        }
+    }
+    g_woke.begin = chip_us();
+}
+
+static BOOLEAN chip_was_deep(void)
+{
+    return g_chip.was_deep;
+}
+
+static BOOLEAN chip_entered(void)
+{
+    return g_chip.entered;
+}
+
+/* After waking: says what ran, when it changed since the last time. */
+static void chip_sleep_show(owners_t* o)
+{
+    uint32_t i;
+    BOOLEAN same = !memcmp(g_chip.running, g_chip.shown, sizeof(g_chip.shown)) && !memcmp(g_chip.other, g_chip.other_shown, sizeof(g_chip.other)) &&
+                   !memcmp(g_gate.seen, g_gate.seen_shown, sizeof(g_gate.seen));
+    if (!g_chip.entered || (same && (g_chip.entries & 255u) != 1u && g_woke.last_us < 2000000)) /* long sleeps always */
+        return;
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: late %lu, wake lines ready %u, did not report a stop %05lX (%08lX), pauses %lu, asleep %I64d ms in all", g_gate.late,
+                g_wake.ready, (ULONG)g_gate.runs_on, (ULONG)g_gate.runs_on_was, g_woke.pauses, g_woke.asleep_us / 1000);
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: woken by %lu x%lu, %lu x%lu, %lu x%lu, %lu x%lu, %lu x%lu, %lu x%lu, %lu x%lu, %lu x%lu, others %lu", g_woke.id[0],
+                g_woke.count[0], g_woke.id[1], g_woke.count[1], g_woke.id[2], g_woke.count[2], g_woke.id[3], g_woke.count[3], g_woke.id[4], g_woke.count[4],
+                g_woke.id[5], g_woke.count[5], g_woke.id[6], g_woke.count[6], g_woke.id[7], g_woke.count[7], g_woke.others);
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: entry %lu deep %lu (now %u) held back %lu; ufs %08lX usb %08lX pll0 %08lX pll4 %08lX votes %08lX axi %08lX",
+                g_chip.entries, g_chip.deep, g_chip.was_deep, g_chip.held, (ULONG)g_chip.other[0], (ULONG)g_chip.other[1], (ULONG)g_chip.other[2],
+                (ULONG)g_chip.other[3], (ULONG)g_chip.other[4], (ULONG)g_chip.other[5]);
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip: storage command %08lX int %08lX bells %08lX %08lX status %08lX enable %08lX; usb host %08lX device %08lX; idle %u; storage interrupts on %08lX, state F%ld, slept %I64d ms",
+                (ULONG)g_gate.seen[0], (ULONG)g_gate.seen[1], (ULONG)g_gate.seen[2], (ULONG)g_gate.seen[3], (ULONG)g_gate.seen[4], (ULONG)g_gate.seen[5],
+                (ULONG)g_gate.seen[6], (ULONG)g_gate.seen[7], g_gate.asleep, (ULONG)g_gate.seen[8], (LONG)storage_device_state(), g_woke.last_us / 1000);
+    RtlCopyMemory(g_gate.seen_shown, g_gate.seen, sizeof(g_gate.seen));
+    if (same || (!memcmp(g_chip.running, g_chip.shown, sizeof(g_chip.shown)) && !memcmp(g_chip.other, g_chip.other_shown, sizeof(g_chip.other))))
+        return;
+    for (i = 0u; i < gcc_clock_cnt && i < 32u * CHIP_CLOCK_WORDS; ++i)
+        if (g_chip.running[i / 32u] & (1u << (i % 32u)))
+            TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip:   runs %s%s", gcc_clocks[i].name,
+                        g_chip.ours[i / 32u] & (1u << (i % 32u)) ? " (ours to stop)" : g_chip.needs[i / 32u] & (1u << (i % 32u)) ? " (holds back)" : "");
+    for (i = 0u; i < o->sleep.resource_count; ++i) {
+        const rpmh_sleep_resource_t* r = &o->sleep.resources[i];
+        uint32_t asleep = r->explicit_sleep ? r->sleep : r->active;
+        if (r->bcm && (asleep & 0x0FFFFFFFu))
+            TraceEvents(TRACE_LEVEL_WARNING, TRACE_PPM, "chip:   memory vote %05lX awake %08lX asleep %08lX", (ULONG)r->address, (ULONG)r->active, (ULONG)asleep);
+    }
+    RtlCopyMemory(g_chip.shown, g_chip.running, sizeof(g_chip.shown));
+    RtlCopyMemory(g_chip.other_shown, g_chip.other, sizeof(g_chip.other));
+}
+#endif
+
 static int win_io_bus_vote(void* ctx, const char* path, const power_action_t* action)
 {
     owners_t* o = owners_of(ctx);
@@ -3102,6 +3616,7 @@ static int win_io_bus_vote(void* ctx, const char* path, const power_action_t* ac
     else {
         bus_hand_over(o);
         screen_rail_ease(o);
+        chip_sleep_refresh(o);
     }
 #endif
     owners_unlock(o);

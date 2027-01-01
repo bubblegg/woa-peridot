@@ -14,6 +14,7 @@
  *
  * and the same for the firmware of the video unit (number 9) with the two secure calls the video part needs (0xC35140DC).
  * Third task (cache.c): the graphics driver's parts of the shared cache.
+ * Fourth task (wifi.c): what the Wi-Fi processor needs to be able to sleep.
  *
  * Log: C:\f6dev\logs\f6load.log
  */
@@ -57,6 +58,8 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(dev_ctx_t, get_ctx)
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD evt_add;
 EVT_WDF_DEVICE_D0_ENTRY evt_d0_entry;
+EVT_WDF_DEVICE_PREPARE_HARDWARE evt_prepare;
+EVT_WDF_DEVICE_RELEASE_HARDWARE evt_release;
 EVT_WDF_OBJECT_CONTEXT_CLEANUP evt_cleanup;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL evt_ioctl;
 EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL evt_internal;
@@ -113,6 +116,7 @@ static NTSTATUS already_loaded(dev_ctx_t* c, WDFREQUEST req)
     c->image = g;
     WdfSpinLockRelease(c->lock);
     say("processor %u is loaded, image {%08lX-%04X-%04X-...%02X%02X}%s", number, g.Data1, g.Data2, g.Data3, g.Data4[6], g.Data4[7], again ? ", again" : "");
+    wifi_loaded();
     return STATUS_SUCCESS;
 }
 
@@ -225,6 +229,24 @@ NTSTATUS evt_d0_entry(WDFDEVICE dev, WDF_POWER_DEVICE_STATE from)
 }
 
 _Use_decl_annotations_
+NTSTATUS evt_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST translated)
+{
+    UNREFERENCED_PARAMETER(raw);
+    UNREFERENCED_PARAMETER(translated);
+    (VOID)wifi_start(dev); /* without it Wi-Fi works as before, only the chip never sleeps */
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+NTSTATUS evt_release(WDFDEVICE dev, WDFCMRESLIST translated)
+{
+    UNREFERENCED_PARAMETER(dev);
+    UNREFERENCED_PARAMETER(translated);
+    wifi_stop();
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
 VOID evt_cleanup(WDFOBJECT dev)
 {
     UNREFERENCED_PARAMETER(dev);
@@ -249,6 +271,8 @@ NTSTATUS evt_add(WDFDRIVER drv, PWDFDEVICE_INIT init)
     zap_init();
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDeviceD0Entry = evt_d0_entry;
+    pnp.EvtDevicePrepareHardware = evt_prepare;
+    pnp.EvtDeviceReleaseHardware = evt_release;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &pnp);
     st = WdfDeviceCreate(&init, &a, &dev);
     if (!NT_SUCCESS(st)) return st;

@@ -201,8 +201,16 @@ if glink:
                      # the child with this address. Node qcom,wcn6750: MSI address 0x17110040, reserved memory wlan_msa_region, SPI 768-799 = GSIV 800-831,
                      # edge, active high, exclusive. qcwlan7280 needs the two memory ranges in this order. _CCA 1 = "dma-coherent":
                       # the card shares the caches of the processors (F6AdspDxe marks its accesses that way, SMMU_PASS)
-                     dev('QWLN', name('_ADR', ZERO), name('_CCA', ONE), name('_CRS', buf(fixed(0x17110040, 4) + fixed(0xA6400000, 0xC00000) +
-                         b''.join(b'\x89\x06\x00\x03\x01' + struct.pack('<I', 800 + k) for k in range(32)) + b'\x79\x00')))))
+                     # Everything about sleeping as in Qualcomm's own tables for THIS card (WCN6750 at the 7325/7280: Xiaomi lisa and Samsung a52sxq, both the same; same
+                     # numbers 800-831): may sleep in D3 and wake from there, and only number 28 (GSIV 828) may wake. qcwlan7280's interrupt routine has a case of
+                     # its own for number 28. Never another one: on number 2 (the firmware's answers, taken from tables of a different card) Windows took the answer to the
+                     # driver's last orders before the sleep for a wake-up, and the line then fired without end (0x133) or the Wi-Fi processor crashed.
+                     # _PRR: the card can be reset, with empty methods as there. Needs f6load 1.0.6.0 or newer (wifi.c), or the firmware crashes when the card sleeps
+                     dev('QWLN', name('_ADR', ZERO), name('_CCA', ONE), name('_DEP', package(*(path('\\_SB.' + d) for d in ('PEP0',) + (('MMU0',) if gpu else ()) + ('IPC0',)))),
+                         name('_PRW', package(ZERO, ZERO)), name('_S0W', num(3)), name('_S4W', num(3)), name('_PRR', package(path('\\_SB.WPSS.QWLN.WRST'))),
+                         name('_CRS', buf(fixed(0x17110040, 0x10) + fixed(0xA6400000, 0xC00000) +
+                         b''.join(b'\x89\x06\x00' + (b'\x13' if k == 28 else b'\x03') + b'\x01' + struct.pack('<I', 800 + k) for k in range(32)) + b'\x79\x00')),
+                         b'\x5b\x84' + pkg(path('WRST') + b'\x05\x00\x00' + method('_STA', num(15)) + b''.join(b'\x14' + pkg(path(m) + b'\x00') for m in ('_ON', '_OFF', '_RST'))))))
 if bt:
     # one pin of the chip as an interrupt or as a normal pin (ACPI 6.5, 6.4.3.8.1): flags of the kind, pull (2 = down), pin. Checked against the F3's table form
     def gpio(kind, flags, pull, pin, of='\\_SB.GIO0'):
@@ -284,19 +292,22 @@ NOREG = reg(0, 0, 0, 0)
 IDLE = [('KryoSilver', range(0, 3), (0x40000003, 250, 900, 3200), (0x40000004, 550, 750, 6700)),
         ('KryoGold', range(3, 7), (0x40000003, 400, 1100, 4011), (0x40000004, 550, 1050, 7951)),
         ('KryoPrime', range(7, 8), (0x40000003, 450, 1200, 6230), (0x40000004, 500, 1350, 7480))]
+# States shared by all cores, from the device tree: value, minimum and exit time in us, our name (f6pep looks for Chip.F1). E3 is Android's cx-ret: the chip's main
+# supply goes to its holding level; F1 is llcc-off: the shared cache sleeps too. The order is what f6pep goes by: first the one of the cores alone, then those of
+# the whole chip. f6pep gets supplies, clocks and the wake-up line ready for them; with one that does not know them (before 1.0.8635.60) nothing of it goes down
+SHARED = [(0x40, 9144, 2350, 'L3Cluster.D4'), (0x1340, 8550, 2801, 'Chip.E3'), (0xB340, 10150, 4400, 'Chip.F1')]
 if '--idle' in sys.argv:
-    state = lambda least, wake, lost, psci, n: package(num(least), num(wake), ONE, num(lost), ZERO, num(int(bool(cluster) and psci == 0x40000004)), reg(0x7f, 32, 3, psci), NOREG, NOREG, string(n))
+    state = lambda least, wake, lost, psci, n: package(num(least), num(wake), ONE, num(lost), ZERO, num(len(SHARED) if cluster and psci == 0x40000004 else 0), reg(0x7f, 32, 3, psci), NOREG, NOREG, string(n))
     for core, cpus, *deep in IDLE:
         for i, c in enumerate(cpus):
             states = [state(0, 0, 0, 0xFFFFFFFF, f'{core}{i}.C1')] + [state(least, out, 1, psci, f'{core}{i}.C{3 + k}') for k, (psci, _, out, least) in enumerate(deep)]
             aml += scope(CPU(c), name('_LPI', package(ZERO, ZERO, num(len(states)), *states)))
     if cluster:
-        # State shared by all cores. Android has one group for all eight ("cluster-pd"); numbers from the device tree, cluster-d4 "l3-off": minimum 9144,
-        # exit 2350 us. Windows adds up the last core's value + this one + the container's level: 0x40000004 + 0x40 + 0x01000000 = 0x41000044, Android's
-        # value. Same form as Qualcomm's table for the SM8350. Possible only while every core is in C4 (field "parent state" of the cores = 1).
-        # The deeper ones (cx-ret 0x1340, llcc-off 0xB340) stop the chip's supply and clock and need the RPMh wake-up timer first.
-        need(0x40000004 + 0x40 + 0x01000000 == 0x41000044, 'sum of the shared state')
-        aml += scope('\\_SB.SYSM', name('_LPI', package(ZERO, num(0x01000000), ONE, package(num(9144), num(2350), ONE, ZERO, ZERO, ZERO, num(0x40), NOREG, NOREG, string('L3Cluster.D4')))))
+        # States shared by all cores. Android has one group for all eight ("cluster-pd" and its "system-pd"). Windows adds up the last core's value + this one +
+        # the container's level: 0x40000004 + 0x40 + 0x01000000 = 0x41000044, Android's value. Same form as Qualcomm's table for the SM8350. Possible only
+        # while every core is in C4 (field "parent state" of the cores = how many of these it allows). Android programs no wake-up timer for them either.
+        need([0x40000004 + v + 0x01000000 for v, *_ in SHARED] == [0x41000044, 0x41001344, 0x4100B344], 'sum of the shared states')
+        aml += scope('\\_SB.SYSM', name('_LPI', package(ZERO, num(0x01000000), num(len(SHARED)), *[package(num(least), num(out), ONE, ZERO, ZERO, ZERO, num(v), NOREG, NOREG, string(n)) for v, least, out, n in SHARED])))
         PEPLPI = uuid.UUID('8d5ca34c-ae83-4a2a-9dd1-a74ffead548b').bytes_le      # function 1: the driver reports ready for shared states (acpi_lpi_init)
         aml += scope('\\_SB.PEP0', b'\x14' + pkg(path('_DSM') + b'\x04' + when(same(b'\x68', buf(PEPLPI)), when(same(b'\x6a', ZERO), give(num(3))), when(same(b'\x6a', ONE), give(ONE))) + give(ZERO)))
         # the eight processor devices stand one after the other directly in \_SB: put them into one container, change nothing else
@@ -381,6 +392,8 @@ def show(p, end, ind):
         elif b[p] in (0x74, 0x78): v, p = val(p); print(ind + v)
         elif b[p:p + 2] == b'\x5b\x13': s, q = val(p + 2); i, q = val(q); l, q = val(q); n, p = rname(q); print(ind + f'{n} = bits of {s} from {i}, number {l}')
         elif b[p] == 0xa0: l, q = rlen(p + 1); e = p + 1 + l; v, q = val(q); print(ind + f'if {v}'); show(q, e, ind + '   '); p = e
+        elif b[p:p + 2] == b'\x5b\x84':
+            l, q = rlen(p + 2); e = p + 2 + l; n, q = rname(q); print(ind + f'PowerResource {n} level {b[q]} order {b[q + 1] | b[q + 2] << 8}'); show(q + 3, e, ind + '   '); p = e
         elif b[p] == 0x10 or b[p:p + 2] in (b'\x5b\x82', b'\x5b\x85'):
             k = 1 if b[p] == 0x10 else 2; l, q = rlen(p + k); e = p + k + l; n, q = rname(q); print(ind + ('Scope ' if k == 1 else 'Device ' if b[p + 1] == 0x82 else 'ThermalZone ') + n); show(q, e, ind + '   '); p = e
         else: sys.exit(f'STOP: byte {b[p]:#x} at {p}')

@@ -8,6 +8,7 @@
 #include "dcvs.h"
 #include "lpi.h"
 #include "cpu_device.h"
+#include "storage_device.h"
 #include "soc_transport.h"
 #include "component_perf.h"
 #include "perf_clock_win.h"
@@ -942,7 +943,7 @@ static BOOLEAN __fastcall pep_dev_notify(_In_ ULONG notify, _Inout_opt_ PVOID da
 {
     ULONG_PTR rc;
     BOOLEAN result;
-    if (cpu_device_notify(notify, data, &result))
+    if (cpu_device_notify(notify, data, &result) || storage_device_notify(notify, data, &result))
         return result;
     if (notify >= ARRAYSIZE(dev_msg_handler_table)) {
         pep_log_write(PEPLOG_EVT_DEV_NOTIFY, notify, STATUS_INVALID_PARAMETER, 0, 0, 0, 0);

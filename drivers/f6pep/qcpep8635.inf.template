@@ -45,6 +45,8 @@ HKR ,Parameters, EnableBugcheck, %REG_DWORD%, 0
 HKR ,Parameters, WPPEnabled, %REG_DWORD%, 1
 HKR ,Parameters, WppRecorder_UseTimeStamp, %REG_DWORD%, 1
 HKR ,Parameters, WppRecorder_PerBufferMaxBytes, %REG_DWORD%, 0x40000
+; tells the power manager (AOP) which processors run, as Android does: bit 2 = Wi-Fi processor (wpss)
+HKR ,Parameters, QmpLoadState, %REG_DWORD%, 4
 ; \_SB.CPUn -> (frequency domain, core), made by build\make_ccgp.py
 HKR, Resources, CCGP, %REG_BINARY%, @CCGP@
 

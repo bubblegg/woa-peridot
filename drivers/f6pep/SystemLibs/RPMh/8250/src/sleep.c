@@ -2,6 +2,9 @@
 #include <string.h>
 
 #define SLEEP_BCM_COMMIT (1u << 30)
+/* Command addresses: 0x3xxxx supplies by level, 0x4xxxx regulators and clock buffers, 0x5xxxx memory and bus votes. */
+#define SLEEP_IS_BCM(address) (((address) >> 16) == 5u)
+#define SLEEP_IS_RAIL(address) (((address) >> 16) == 3u)
 
 static int result(rpmh_sleep_t* owner, rpmh_sleep_result_t value)
 {
@@ -140,6 +143,8 @@ int rpmh_sleep_record(rpmh_sleep_t* owner, const tcs_command_t* commands, uint32
             }
             resource = &owner->resources[owner->resource_count++];
             resource->address = commands[i].address;
+            resource->bcm = SLEEP_IS_BCM(commands[i].address);
+            resource->vcd = commands[i].address; /* group unknown until rpmh_sleep_vote: never merged with another */
             ++owner->revision;
         }
         if (resource->active != commands[i].data)
@@ -163,6 +168,46 @@ int rpmh_sleep_vote(rpmh_sleep_t* owner, uint32_t address, uint32_t sleep, int b
     resource->vcd = vcd;
     resource->explicit_sleep = 1u;
     return 1;
+}
+
+int rpmh_sleep_rail(rpmh_sleep_t* owner, uint32_t address, uint32_t active, uint32_t deep)
+{
+    rpmh_sleep_resource_t* resource;
+    if (!authorized(owner) || owner->frozen || owner->faulted || owner->cache_invalid || !SLEEP_IS_RAIL(address) || deep > active)
+        return 0;
+    resource = find_resource(owner, address);
+    if (!resource) {
+        if (owner->resource_count == RPMH_SLEEP_RESOURCES)
+            return 0;
+        resource = &owner->resources[owner->resource_count++];
+        resource->address = address;
+        resource->active = active;
+        ++owner->revision;
+    }
+    if (!resource->has_deep || resource->deep != deep)
+        ++owner->revision;
+    resource->deep = deep;
+    resource->has_deep = 1u;
+    return 1;
+}
+
+int rpmh_sleep_depth(rpmh_sleep_t* owner, int deep)
+{
+    if (!authorized(owner) || owner->frozen)
+        return 0;
+    if (owner->deep != (deep != 0))
+        ++owner->revision;
+    owner->deep = deep != 0;
+    return 1;
+}
+
+static uint32_t sleep_value(const rpmh_sleep_t* owner, const rpmh_sleep_resource_t* resource)
+{
+    if (owner->deep && resource->has_deep)
+        return resource->deep < resource->active ? resource->deep : resource->active;
+    if (owner->deep && resource->bcm)
+        return 0u;
+    return resource->explicit_sleep ? resource->sleep : resource->active;
 }
 
 static int read_bank(rpmh_sleep_t* owner, uint32_t index, rpmh_sleep_bank_t* bank)
@@ -269,6 +314,10 @@ static int append(rpmh_sleep_t* owner, uint32_t first, uint32_t count,
         command->message = TCS_MSGID_WRITE_CMD;
         bank->enable |= 1u << used;
         bank->wait |= 1u << used;
+        if (owner->deep && !resource->bcm && !wake) { /* as Android: supplies go down without an answer, come back with one */
+            command->message &= ~TCS_MSGID_RES_REQ;
+            bank->wait &= ~(1u << used);
+        }
         /* Merge only newly appended commands in the same VCD and TCS. A TCS boundary
          * always ends with a response-bearing BCM commit. */
         if (resource->bcm && used && !(owner->baseline[i].enable & (1u << (used - 1u)))) {
@@ -286,10 +335,10 @@ static int append(rpmh_sleep_t* owner, uint32_t first, uint32_t count,
     return 0;
 }
 
-static int before(const rpmh_sleep_resource_t* a, const rpmh_sleep_resource_t* b)
+static int before(const rpmh_sleep_t* owner, const rpmh_sleep_resource_t* a, const rpmh_sleep_resource_t* b)
 {
     if (a->bcm != b->bcm)
-        return a->bcm < b->bcm;
+        return owner->deep ? a->bcm > b->bcm : a->bcm < b->bcm; /* whole-chip sleep: memory first, as Android */
     if (a->bcm && a->vcd != b->vcd)
         return a->vcd < b->vcd;
     /* Preserve issue order for rails and other resources with ordered writes. */
@@ -301,7 +350,7 @@ static rpmh_sleep_result_t build(rpmh_sleep_t* owner)
     memcpy(owner->next, owner->baseline, sizeof(owner->next));
     for (uint32_t i = 0u; i < owner->resource_count; ++i) {
         uint32_t j = i;
-        while (j && before(&owner->resources[i], &owner->resources[owner->order[j - 1u]])) {
+        while (j && before(owner, &owner->resources[i], &owner->resources[owner->order[j - 1u]])) {
             owner->order[j] = owner->order[j - 1u];
             --j;
         }
@@ -309,7 +358,7 @@ static rpmh_sleep_result_t build(rpmh_sleep_t* owner)
     }
     for (uint32_t i = 0u; i < owner->resource_count; ++i) {
         const rpmh_sleep_resource_t* resource = &owner->resources[owner->order[i]];
-        uint32_t sleep = resource->explicit_sleep ? resource->sleep : resource->active;
+        uint32_t sleep = sleep_value(owner, resource);
         uint32_t compare_mask = resource->bcm ? ~SLEEP_BCM_COMMIT : UINT32_MAX;
         int in_sleep, in_wake;
         if (!replace(owner, 0u, owner->layout.sleep_count, resource, sleep, &in_sleep) ||

@@ -949,6 +949,10 @@
       <ObjectFileName>$(IntDir)cpu_device_scmi.obj</ObjectFileName>
       <WppEnabled>true</WppEnabled>
     </ClCompile>
+    <ClCompile Include="..\Framework\PEP\src\storage_device.c">
+      <ObjectFileName>$(IntDir)storage_device.obj</ObjectFileName>
+      <WppEnabled>true</WppEnabled>
+    </ClCompile>
     <ClCompile Include="..\Framework\PEP\src\acpi\cpu_topology.c">
       <ObjectFileName>$(IntDir)cpu_topology_scmi.obj</ObjectFileName>
     </ClCompile>

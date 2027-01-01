@@ -19,6 +19,9 @@ BOOLEAN hw_backend_win_idle_quiescent(VOID);
 VOID hw_backend_win_forget_interrupt(_In_ WDFDEVICE dev);
 NTSTATUS hw_backend_win_sleep_bind(WDFDEVICE dev);
 /* Called with LPI producer admission and backend rundown closed; no waits or allocations. */
+#if defined(PEP_TARGET_8635)
+VOID hw_backend_win_sleep_level(BOOLEAN whole_chip);
+#endif
 BOOLEAN hw_backend_win_sleep_enter(VOID);
 BOOLEAN hw_backend_win_sleep_exit(VOID);
 /* call only after verified WDF ISR, completion-work ownership and RSC ledger ownership.

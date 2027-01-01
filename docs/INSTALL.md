@@ -96,6 +96,7 @@ Connect the phone to a PC with a USB cable. The phone asks **Show your files to 
 | The log says `STOPPED: stage ...` | the setup gave up after two tries, so the phone cannot restart for ever. Look at the last driver named in `C:\f6woa\setup.log` and report it |
 | Windows does not start after an update or a broken driver | tab **Update**, tick **Repair** (see [Repair](#repair)). Windows, programs and files stay |
 | Windows does not start at all | `fastboot boot boot.img`, press *Volume Up*, *Mass Storage Mode*: the PC sees the Windows partition and you can read `f6woa\setup.log` |
+| Trouble only after the phone slept (no Wi-Fi, no USB, it does not wake up) | switch the sleep of the whole chip off: `reg add HKLM\SYSTEM\CurrentControlSet\Services\qcpep_8480\Parameters /v ChipSleep /t REG_DWORD /d 0 /f` as administrator, and restart. The phone then sleeps as before 2027.1.12 and uses more battery. Please report it. Delete the value to switch it on again |
 | A setting is wrong in the check | run `C:\f6woa\setup\machine_setup.ps1` as administrator; it only changes what is wrong |
 | You want to put the kit there again | `install.ps1 -OnlyKit` keeps Windows and your files |
 

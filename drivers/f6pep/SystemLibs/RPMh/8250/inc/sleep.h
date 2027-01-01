@@ -37,7 +37,8 @@ typedef struct rpmh_sleep_bank {
 
 typedef struct rpmh_sleep_resource {
     uint32_t address, active, sleep, vcd;
-    uint8_t explicit_sleep, bcm;
+    uint32_t deep; /* value while the whole chip sleeps, if has_deep */
+    uint8_t explicit_sleep, bcm, has_deep;
 } rpmh_sleep_resource_t;
 
 typedef enum rpmh_sleep_result {
@@ -64,6 +65,7 @@ typedef struct rpmh_sleep {
     uint16_t order[RPMH_SLEEP_RESOURCES];
     uint16_t touched[RPMH_SLEEP_BANKS];
     uint8_t bound, frozen, faulted, cache_invalid, modified;
+    uint8_t deep; /* the next lists are for whole-chip sleep: memory votes 0, supplies at their `deep` value */
     uint32_t entries, returns, writes, failures;
     rpmh_sleep_result_t last_result;
 } rpmh_sleep_t;
@@ -74,6 +76,11 @@ int rpmh_sleep_init(rpmh_sleep_t*, const rpmh_sleep_io_t*, const rpmh_sleep_layo
 int rpmh_sleep_record(rpmh_sleep_t*, const tcs_command_t*, uint32_t count);
 int rpmh_sleep_has_active(const rpmh_sleep_t*, uint32_t address);
 int rpmh_sleep_vote(rpmh_sleep_t*, uint32_t address, uint32_t sleep, int bcm, uint32_t vcd);
+/* A shared supply for whole-chip sleep. `active` is what it goes back to after waking; it only counts while this driver has not voted the
+ * supply itself. Has no effect before rpmh_sleep_depth(owner, 1). */
+int rpmh_sleep_rail(rpmh_sleep_t*, uint32_t address, uint32_t active, uint32_t deep);
+/* 1: lists for whole-chip sleep, 0: as before. Only when nothing but the cores still needs memory and supplies. */
+int rpmh_sleep_depth(rpmh_sleep_t*, int deep);
 int rpmh_sleep_bind(rpmh_sleep_t*);
 int rpmh_sleep_enter(rpmh_sleep_t*);
 int rpmh_sleep_exit(rpmh_sleep_t*);

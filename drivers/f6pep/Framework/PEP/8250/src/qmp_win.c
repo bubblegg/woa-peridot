@@ -376,8 +376,10 @@ fail:
  * remote processor ("{class: image, res: load_state, name: <ss>, val: on}", sm8250 adsp_resource "adsp", slpi
  * "slpi"). The SLPI's SSC island power is AOP-managed; without the vote the SLPI never comes out of reset.
  * Knob Parameters\QmpLoadState: bit0 adsp, bit1 slpi (0 = off). Sent once per boot from a worker thread on the
- * first D0. Diag Parameters\QmpDiag: [0] mask [1] adsp result [2] slpi result (NTSTATUS, 0x103 = not sent)
- * [3] AOP local link ack after [4] remote channel after. */
+ * first D0, and again after hibernation and Fast Startup, which switch the AOP off as well (qmp_win_stop). Diag Parameters\QmpDiag: [0] mask [1] adsp result [2] slpi result (NTSTATUS, 0x103 = not sent)
+ * [3] AOP local link ack after [4] remote channel after [5] QDSS clock [6] wpss result.
+ * SM8635 (Poco F6, r53): bit2 wpss. Our UEFI starts the Wi-Fi processor through Qualcomm's loader, which tells the AOP nothing;
+ * Android's qcom_q6v5_pas sends the message for a processor that is already running too (adsp_attach, "qcom,signal-aop"). */
 static LONG g_load_state_done;
 volatile LONG g_qdss_clock_on;   /* r97: set once AOP accepted the QDSS clock vote */
 
@@ -419,12 +421,13 @@ static void qmp_save_diag(const ULONG* d, ULONG n)
 
 static VOID load_state_thread(PVOID context)
 {
-    static const char* const names[2] = {"adsp", "slpi"};
+    static const char* const names[3] = {"adsp", "slpi", "wpss"};
+    static const UCHAR slot[3] = {1u, 2u, 6u};
     qmp_win_t* ctx = context;
     ULONG mask = qmp_param_ulong(L"QmpLoadState");
-    ULONG d[6] = {mask, (ULONG)STATUS_PENDING, (ULONG)STATUS_PENDING, 0u, 0u, (ULONG)STATUS_PENDING};
+    ULONG d[7] = {mask, (ULONG)STATUS_PENDING, (ULONG)STATUS_PENDING, 0u, 0u, (ULONG)STATUS_PENDING, (ULONG)STATUS_PENDING};
     char msg[QMP_MESSAGE_SIZE];
-    for (ULONG i = 0u; i < 2u; ++i) {
+    for (ULONG i = 0u; i < RTL_NUMBER_OF(names); ++i) {
         size_t len;
         if (!(mask & (1u << i)))
             continue;
@@ -433,9 +436,9 @@ static VOID load_state_thread(PVOID context)
                                            "{class: image, res: load_state, name: %s, val: on}", names[i])) ||
             !NT_SUCCESS(RtlStringCbLengthA(msg, sizeof(msg), &len)))
             continue;
-        d[1u + i] = (ULONG)send_qmp(ctx, msg, (uint32_t)len);
+        d[slot[i]] = (ULONG)send_qmp(ctx, msg, (uint32_t)len);
         TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_RESOURCE, "qmp: load_state %s on status=%08X", names[i],
-                    d[1u + i]);
+                    d[slot[i]]);
     }
     /* r97 DIAGNOSTIC: QDSS (CoreSight APB) clock on, as Linux qcom_aoss qmp_qdss_clk and the stock Qualcomm
      * PEP do ("{class: clock, res: qdss, val: 1}"). Needed before any access to the per-core external debug
@@ -517,6 +520,8 @@ void qmp_win_stop(WDFDEVICE dev)
         return;
     lock_qmp(ctx);
     ctx->available = FALSE;
+    if (WdfDeviceGetSystemPowerAction(dev) == PowerActionHibernate)
+        InterlockedExchange(&g_load_state_done, 0);
     if (ctx->mapping) {
         qmp_close(&ctx->transport);
         MmUnmapIoSpace(ctx->mapping, ctx->size);

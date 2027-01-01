@@ -6,7 +6,7 @@ State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firm
 
 | Feature | Description | State |
 | --- | --- | :---: |
-| CPU | 8 cores, all speeds, sleep states of the cores. Deeper states of the whole chip are not used yet | ✅ |
+| CPU | 8 cores, all speeds, sleep states of the cores and of the whole chip | ✅ |
 | Internal storage |  | ✅ |
 | Display | 1220 x 2712, 60 and 120 Hz, brightness, off and on. The rate does not lower itself when nothing moves | ✅ |
 | Touchscreen | the touch keyboard comes up when a text field is tapped | ✅ |
@@ -31,9 +31,9 @@ State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firm
 | Accelerometer | with automatic screen rotation | ✅ |
 | Gyroscope, compass, light and proximity sensor | not used, no automatic brightness | ❌ |
 | Temperature sensors | used to limit the speed | ✅ |
-| Modern Standby | wakes up at once. How much battery it uses compared with Android has not been measured | ✅ |
+| Modern Standby | the whole chip sleeps: its main supply was off for 73 to 92 % of the time in sleeps of 8 to 11 minutes, with Wi-Fi connected. Wakes up at once with the power button. A timer of Windows (a scheduled task with "wake the computer") does not wake it in time, also without the sleep of the whole chip. The battery use of a whole night, and compared with Android, has not been measured | ✅ |
 | Hibernation |  | ✅ |
-| Fast Startup | turns into a full shutdown: harmless, the next start takes longer | ⚠️ |
+| Fast Startup | with the sleep of the whole chip afterwards, too | ✅ |
 | Mobile network | no calls, SMS or mobile data | ❌ |
 | Cameras |  | ❌ |
 | Fingerprint, NFC, GPS |  | ❌ |
