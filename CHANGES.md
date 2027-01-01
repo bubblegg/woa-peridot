@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.11
+- **The screen gets a reset every time it is switched on, as in Android.** Without it the screen type `n16t_42_02_0a` came back with noise at full brightness after the screen was off,
+  and after Fast Startup. Tried on a phone with the type `n16t_36_0f_0b`; on the other two types it is not confirmed yet. Comes with the graphics driver 31.0.148.55.
+
 ## 2027.1.10
 - **Copying and repairing find the phone's storage more safely.** While the PC took in the phone's many partitions, their numbers could still change, and the repair stopped with
   `No MSFT_Partition objects found`. The two partitions are now found by their place and size every time, and the installer waits until the storage has settled.

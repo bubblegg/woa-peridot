@@ -27,7 +27,7 @@
     {"name": "qcbtaddvscregistry7280", "stage": 2, "version": "1.0.4056.4400", "kind": "official", "what": "Bluetooth, second half"},
     {"name": "f6smmu", "stage": 2, "version": "1.0.4458.2605", "source": "80db50ee5cdf6be5", "kind": "patched", "what": "memory unit"},
     {"name": "f6iommu", "stage": 2, "version": "1.0.4458.2603", "source": "7293f083c5f8f779", "kind": "patched", "what": "layer above it"},
-    {"name": "f6gfxs", "stage": 3, "cat": "f6gfx.cat", "version": "31.0.148.54", "source": "5fa8334f01428854", "kind": "patched", "what": "graphics and screen; for the next start only, never while running"},
+    {"name": "f6gfxs", "stage": 3, "cat": "f6gfx.cat", "version": "31.0.148.55", "source": "18adb4b4d66563c0", "kind": "patched", "what": "graphics and screen; for the next start only, never while running"},
     {"name": "f6vid", "stage": 3, "version": "1.0.0.15", "source": "288267d0e8276a64", "kind": "own", "what": "video unit"},
     {"name": "f6snd", "stage": 2, "version": "1.0.0.16", "source": "853c343523e2aa53", "kind": "own", "what": "speakers"},
     {"name": "f6rpc", "stage": 2, "version": "1.0.0.5", "source": "d402742f6950dc63", "kind": "own", "what": "files for the sensor hub"},
