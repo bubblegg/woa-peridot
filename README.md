@@ -44,7 +44,8 @@ A step opens only when everything before it is really done, and the window asks 
 
 ## Update
 Windows is on the phone already? Open `Install.cmd` and choose the tab **Update**. It shows what your phone has and brings only what changed. You never have to download the
-installer again: every time it opens it looks here for a newer version, and gets it with one button. Windows, your programs and your files stay, and the phone restarts once. Your installer has no such tab? [Do this once](docs/INSTALL.md#updates).
+installer again: every time it opens it looks here for a newer version, and gets it with one button. Windows does not start any more? The tick **Repair** in the same
+tab brings all drivers anew through fastboot or the recovery. Windows, your programs and your files stay, and the phone restarts once. Your installer has no such tab? [Do this once](docs/INSTALL.md#updates).
 
 <p align="center"><img src="docs/pictures/update.png" alt="The tab Update: the drivers on the phone next to those of this version" width="760"></p>
 

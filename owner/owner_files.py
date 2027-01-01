@@ -38,7 +38,7 @@ def put(src, folder, name=None):
 def from_super(part, t):
     want = [(p, to) for q, p, to in SUPER if q == part]; got = {}
     for k, (p, to) in enumerate(want):   # one folder each: the reader drops the paths
-        d = os.path.join(t, part, str(k)); rx = '^' + re.escape(p) + ('[^/]+$' if p.endswith('/') else '$'); s = run('erofs.py', img('super.img'), part, rx, d); n = os.listdir(d)
+        d = os.path.join(t, part, str(k)); rx = '^' + re.escape(p) + ('[^/]+$' if p.endswith('/') else '$'); s = run('super_files.py', img('super.img'), part, rx, d); n = os.listdir(d)
         if not n: raise SystemExit(f'STOP: {p} not found in {part}. Is super.img from this phone\'s original system?')
         for x in n: put(os.path.join(d, x), to)
 

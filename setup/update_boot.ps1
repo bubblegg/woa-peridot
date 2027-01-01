@@ -1,8 +1,9 @@
 # Runs on the phone, in Windows, as administrator: writes a newer boot.img into boot_a (only after make_permanent.ps1 was done once) and reads it back.
 #   update_boot.ps1 -Image <boot.img> -Sha256 <checksum shown when it was built>        -Check   only looks, writes nothing
 #   -Was <checksum>   write only if boot_a holds this image now (the one of the kit before): somebody who starts Android by himself keeps Android's. Ends with 3 if not
+#   -Repair   write also over another or a damaged start image of this project, but never over Android's (that one is many times larger)
 # The rest of the partition stays as it is, and so does the slot's mark "successful".
-param([Parameter(Mandatory)][string]$Image, [Parameter(Mandatory)][string]$Sha256, [string]$Was, [switch]$Check)
+param([Parameter(Mandatory)][string]$Image, [Parameter(Mandatory)][string]$Sha256, [string]$Was, [switch]$Repair, [switch]$Check)
 $ErrorActionPreference = 'Stop'; $SIZE = 100663296; $img = [IO.File]::ReadAllBytes($Image)
 if ((Get-FileHash $Image).Hash -ne $Sha256) { 'STOP: this is not the image with that checksum'; exit 1 }
 if ($img.Length % 4096 -or $img.Length -gt 50MB -or [Text.Encoding]::ASCII.GetString($img, 0, 8) -ne 'ANDROID!') { 'STOP: this is not a boot image'; exit 1 }
@@ -17,8 +18,9 @@ $f = [IO.File]::Open("\\.\PhysicalDrive$($hit.Disk)", 'Open', $(if ($Check) { 'R
 function Read-Part { $f.Position = $hit.At; $n = 0; while ($n -lt $SIZE) { $k = $f.Read($b, $n, [math]::Min(4194304, $SIZE - $n)); if ($k -le 0) { throw 'read ended early' }; $n += $k } }
 function Get-Sum([int]$from, [int]$count) { [BitConverter]::ToString($sha.ComputeHash($b, $from, $count)).Replace('-', '') }
 try {
-    Read-Part; if ([Text.Encoding]::ASCII.GetString($b, 0, 8) -ne 'ANDROID!') { 'STOP: boot_a does not hold a boot image'; exit 1 }
+    Read-Part; if (-not $Repair -and [Text.Encoding]::ASCII.GetString($b, 0, 8) -ne 'ANDROID!') { 'STOP: boot_a does not hold a boot image'; exit 1 }
     if ((Get-Sum 0 $img.Length) -eq $Sha256) { 'This image is in boot_a already.'; exit 0 }; if ($Check) { "boot_a found on disk $($hit.Disk), it holds another image. Nothing was written."; exit 0 }
+    if ($Repair -and [Text.Encoding]::ASCII.GetString($b, 0, 8) -eq 'ANDROID!' -and [BitConverter]::ToUInt32($b, 8) -gt 8MB) { 'boot_a holds Android''s start image. It is left as it is, nothing was written.'; exit 3 }
     if ($Was) {
         # how long the image in boot_a is, from its own head (version 4): kernel, ramdisk and signature, each in whole pages of 4096 bytes
         $n = 4096; foreach ($o in 8, 12, 1580) { $n += [int][math]::Ceiling([BitConverter]::ToUInt32($b, $o) / 4096) * 4096 }

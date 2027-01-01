@@ -94,6 +94,7 @@ Connect the phone to a PC with a USB cable. The phone asks **Show your files to 
 | --- | --- |
 | Phone stuck at the logo or a blue screen | hold *Power* for about 10 seconds, then fastboot and `fastboot boot boot.img` again |
 | The log says `STOPPED: stage ...` | the setup gave up after two tries, so the phone cannot restart for ever. Look at the last driver named in `C:\f6woa\setup.log` and report it |
+| Windows does not start after an update or a broken driver | tab **Update**, tick **Repair** (see [Repair](#repair)). Windows, programs and files stay |
 | Windows does not start at all | `fastboot boot boot.img`, press *Volume Up*, *Mass Storage Mode*: the PC sees the Windows partition and you can read `f6woa\setup.log` |
 | A setting is wrong in the check | run `C:\f6woa\setup\machine_setup.ps1` as administrator; it only changes what is wrong |
 | You want to put the kit there again | `install.ps1 -OnlyKit` keeps Windows and your files |
@@ -126,3 +127,16 @@ folder `work` or your backup in it: they hold your certificate, and the backup o
 
 New drivers are only registered and run from that restart on, the running ones are never stopped. Nothing is replaced by something older. A new start image is
 written only when the version brings one, and only over the one of the kit before. What happened is in `C:\f6woa\update.log`.
+
+### Repair
+For a phone whose Windows does not start any more, or when an update went wrong. Windows, programs, files and accounts stay; what was still open is lost.
+
+1. Tab **Update**, tick **Repair**, choose the backup of this phone. Bring the phone to fastboot (hold *Volume Down* while it starts) or to the recovery.
+2. **Repair the phone** builds a complete kit and starts the phone with its start image. Keep pressing *Volume Up* and choose *Mass Storage Mode* when the window says so.
+   Windows on the PC asks for permission, because the phone's storage is written directly.
+3. When the window says so, hold *Power* for about 10 seconds and keep holding *Volume Down* until fastboot appears. Then leave the phone alone for about 10 minutes:
+   it restarts twice by itself and checks itself.
+
+All drivers of this project are switched off first, so Windows starts even if one of them is broken, and then puts the new ones in by itself. A driver that is newer than
+the one in the kit stays. By hand: `setup\install.ps1 -Repair -Fastboot <fastboot.exe> -Adb <adb.exe>` from a complete kit, as administrator.
+The result is in `C:\f6woa\update.log`. A Windows that was damaged itself cannot be repaired this way.

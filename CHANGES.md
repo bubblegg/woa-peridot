@@ -5,6 +5,9 @@ The newest version is on top. The installer window reads the numbers here (tab *
 ## 2027.1.5
 - **The installer looks for new versions by itself** every time it opens, also before a first installation, and gets them with one button. You never have to
   download it again.
+- **Repair through fastboot or the recovery:** a tick in the tab *Update* brings all drivers, settings and start files anew, also when Windows does not start any
+  more. Windows, programs and files stay.
+- Backups of phones whose system partitions are ext4 instead of erofs work now ("owner_files.py failed ... AssertionError").
 
 ## 2027.1.4
 - **All three screens of the Poco F6 are supported.** The phone was built with `n16t_36_0f_0b`, `n16t_42_02_0a` and `n16t_42_0a_0c`; until now only the first one worked.

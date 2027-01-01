@@ -9,7 +9,7 @@ import tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 with tempfile.TemporaryDirectory() as t:
-    subprocess.run([sys.executable, '-I', os.path.join(here, 'erofs.py'), sys.argv[1], 'vendor_a', '^/bin/batterysecret$', t], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, '-I', os.path.join(here, 'super_files.py'), sys.argv[1], 'vendor_a', '^/bin/batterysecret$', t], check=True, stdout=subprocess.DEVNULL)
     d = open(os.path.join(t, 'batterysecret'), 'rb').read()
 # two keys in its .data; the program takes the second one on "peridot". Tried on the phone 2026-12-24: 3 of 3 right answers
 if len(d) != 37392: sys.exit('STOP: not the known batterysecret')
