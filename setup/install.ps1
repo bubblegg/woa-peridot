@@ -8,7 +8,8 @@
 #   -Repair [-Adb <adb.exe>] [-Backup <folder>]   for a Windows that does not start any more, or to bring new drivers without it. The phone may be in fastboot or in the recovery. Programs, files and accounts stay.
 #                         Switches the project's drivers off in the phone's Windows, renews its start files and puts the kit there; update.ps1 -Repair then does the rest on the phone
 param([string]$Iso, [string]$Edition = 'Windows 11 Pro', [string]$Fastboot = 'fastboot.exe', [ValidatePattern('^[A-Za-z]:$')][string]$Windows, [ValidatePattern('^[A-Za-z]:$')][string]$Esp, [switch]$OnlyKit, [switch]$Repair, [string]$Adb, [string]$Backup, [switch]$Yes, [int]$WaitMinutes = 20)
-$ErrorActionPreference = 'Stop'; $kit = Split-Path $PSScriptRoot; $log = Join-Path $kit 'install.log'; $stays = $OnlyKit -or $Repair
+$ErrorActionPreference = 'Stop'; $kit = Split-Path $PSScriptRoot; $log = Join-Path $kit 'install.log'; $stays = $OnlyKit -or $Repair; $own = $false
+. "$PSScriptRoot\slot.ps1"
 function Say([string]$s) { "$(Get-Date -Format HH:mm:ss) $s" | Tee-Object -FilePath $log -Append }
 function Invoke-Fastboot([string]$a) { (cmd.exe /c "`"$Fastboot`" $a 2>&1") -join "`n" }
 # The phone's storage: on USB, 4096-byte sectors, many partitions, exactly one start partition of 1 GB or 300 MB (made by partition.ps1), and as the last one the Windows partition
@@ -54,7 +55,9 @@ function Disable-Drivers([string]$set) {
 # The repaired Windows starts from memory once, nothing is flashed, so the slot keeps its mark "successful". Without that mark (somebody flashed the start image by hand) the bootloader gives up
 # after 7 starts, maybe in the middle of the repair: then the start image is written and marked through the recovery, as in the first installation
 function Start-Repaired {
+    $m = Set-SlotA $Fastboot $Backup 6>&1 | ForEach-Object { if ($_ -is [Management.Automation.InformationRecord]) { Say "$_" | Out-Host } else { $_ } }; if ($m) { throw $m }
     if ((Invoke-Fastboot 'getvar slot-successful:a') -match 'slot-successful:a:\s*no') {
+        if ($own) { throw 'the start image of your own (KeepBoot) is not marked as good, the phone would give up on it after 7 starts. Write and mark it through the recovery; the repair then goes on by itself' }
         if (-not $Adb -or -not $Backup) { throw 'the start image in the phone is not marked as good, the phone would give up on it after 7 starts. Run setup\make_permanent.ps1 (installer: "Install Windows"); the repair then goes on by itself' }
         Say 'The start image in the phone is not marked as good, the phone would give up on it after 7 starts. Writing and marking it through the recovery ...'
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\make_permanent.ps1" -Backup $Backup -Adb $Adb -Fastboot $Fastboot | ForEach-Object { Say "  $_" }; if ($LASTEXITCODE) { throw 'the start image could not be written' }; return
@@ -78,6 +81,7 @@ try {
             if ($Adb -and $sw.Elapsed.TotalSeconds - $sent -gt 25 -and (cmd.exe /c "`"$Adb`" devices 2>&1") -match '\srecovery\s*$') { Say 'the phone is in the recovery, going to fastboot'; cmd.exe /c "`"$Adb`" reboot bootloader 2>&1" | Out-Null; Start-Sleep 5 }
             if ($sw.Elapsed.TotalSeconds - $sent -gt 25 -and (Invoke-Fastboot 'devices') -match 'fastboot') {
                 if ((Invoke-Fastboot 'getvar product') -notmatch 'product:\s*peridot') { throw 'the phone in fastboot is not a Poco F6 (peridot)' }
+                $m = Set-SlotA $Fastboot $Backup 6>&1 | ForEach-Object { if ($_ -is [Management.Automation.InformationRecord]) { Say "$_" | Out-Host } else { $_ } }; if ($m) { throw $m }
                 $r = Invoke-Fastboot "boot `"$kit\boot.img`""; $sent = $sw.Elapsed.TotalSeconds; if ($r -match 'FAILED') { throw "fastboot: $r" }
                 Say 'NOW: keep pressing Volume Up on the phone until a menu appears, then choose "Mass Storage Mode"'
             }
@@ -109,7 +113,7 @@ try {
     $b = New-Object byte[] 4096; $f = [IO.File]::OpenRead($nt); [void]$f.Read($b, 0, 4096); $f.Close(); if ([BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 60) + 4) -ne 0xAA64) { throw "$w is not a Windows for ARM64" }
 
     if ($Repair) {
-        Open-Hive F6_SOFT SOFTWARE; $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SOFT\F6WoA'); $stage = 0; if ($k) { $stage = [int]$k.GetValue('Stage'); $k.Close() }; Close-Hives
+        Open-Hive F6_SOFT SOFTWARE; $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('F6_SOFT\F6WoA'); $stage = 0; if ($k) { $stage = [int]$k.GetValue('Stage'); $own = [bool]$k.GetValue('KeepBoot'); $k.Close() }; Close-Hives
         if ($stage -lt 4) { throw 'the first setup of this Windows never came to its end, so there is nothing to repair. Do the step "Copy Windows" again instead' }
     }
     # The kit goes to C:\f6woa, readable only for the system and administrators: it holds keys and addresses of this phone

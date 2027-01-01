@@ -1,15 +1,28 @@
 # Poco F6: makes room for Windows. EITHER WAY ALL APPS, PHOTOS AND FILES OF ANDROID ARE DELETED, and so is a Windows that is on the phone already.
 #   partition.ps1 -Backup <folder of backup.ps1> -WindowsGB 200      Android stays (empty, like new), Windows gets 200 GB
 #   partition.ps1 -Backup <folder of backup.ps1> -RemoveAndroid      Windows gets everything, Android does not start any more until you undo it
-#   [-Adb <adb.exe>] [-Python <python.exe>]     -Yes   no question (the installer window has asked already)
+#   [-Adb <adb.exe>] [-Fastboot <fastboot.exe>] [-Python <python.exe>]     -Yes   no question (the installer window has asked already)
 #   -Check   only checks everything, changes nothing          -Undo   removes Windows, only Android is left (empty: afterwards choose "Format data" in the recovery)
 # All other partitions stay exactly where they are. The table is written in four pieces of 4 KB; each is read back, and if one is wrong, the old table is restored.
-param([Parameter(Mandatory)][string]$Backup, [string]$Adb = 'adb.exe', [string]$Python = 'python', [int]$WindowsGB, [switch]$RemoveAndroid, [switch]$Yes, [switch]$Check, [switch]$Undo)
+param([Parameter(Mandatory)][string]$Backup, [string]$Adb = 'adb.exe', [string]$Fastboot = 'fastboot.exe', [string]$Python = 'python', [int]$WindowsGB, [switch]$RemoveAndroid, [switch]$Yes, [switch]$Check, [switch]$Undo)
 $ErrorActionPreference = 'Stop'; $Backup = (Resolve-Path $Backup).Path; $new = "$Backup\new_table"
 function Invoke-Phone([string]$c) { "$((& $Adb shell $c) -join "`n")".Trim() }
 function Stop-Here([string]$m) { Write-Host "STOP: $m" -ForegroundColor Red; exit 1 }
 . "$PSScriptRoot\recovery.ps1"; $m = Test-Recovery $Adb; if ($m) { Stop-Here $m }
-if ((Invoke-Phone 'getprop ro.boot.slot_suffix') -ne '_a') { Stop-Here 'the phone runs from slot b. This kit takes the firmware of slot a (boot_a, modem_a). Install a system update in Android once, so that it changes to slot a' }
+# Windows needs the firmware of slot a (boot_a, modem_a). A phone that fell to slot b is set back. The backup counts as proof only while the firmware of slot b is still the one in it (no system update since)
+. "$PSScriptRoot\..\setup\slot.ps1"
+if ((Invoke-Phone 'getprop ro.boot.slot_suffix') -eq '_b') {
+    if ($Check) { Stop-Here 'the phone runs from slot b. Without -Check it is set back to slot a, if slot a worked before' }
+    function Test-Same([string]$n) { (Test-Path "$Backup\$n.img") -and ((Invoke-Phone "dd if=/dev/block/by-name/$n bs=1048576 2>/dev/null | sha256sum") -split '\s+')[0] -eq (Get-FileHash "$Backup\$n.img").Hash }
+    $mine = (Test-Same 'xbl_b') -and (Test-Same 'boot_b'); $null = & $Adb reboot bootloader; if (-not (Wait-Fastboot $Fastboot)) { Stop-Here 'the phone did not come to fastboot' }
+    $m = Set-SlotA $Fastboot $(if ($mine) { $Backup } else { '' }); if ($m) { Stop-Here $m }
+    # the recovery starts with the kernel in boot_a, and after a Windows from before the start image of Windows is there
+    if ($mine) { $r = Invoke-SlotTool $Fastboot "flash boot_a `"$Backup\boot_a.img`""; if ($r -notmatch 'Finished') { Stop-Here "fastboot: $r" } }
+    'starting the recovery from slot a ...'; $null = Invoke-SlotTool $Fastboot 'reboot recovery'; $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ((Invoke-SlotTool $Adb 'get-state') -notmatch 'recovery') { if ($sw.Elapsed.TotalSeconds -gt 120) { Stop-Here 'the phone is in slot a now, but no recovery with access for the PC started there. Write your recovery to the phone again (fastboot flash recovery_a <file>), start it, and press the button again' }; Start-Sleep 2 }
+    Start-Sleep 5; $m = Test-Recovery $Adb; if ($m) { Stop-Here $m }
+}
+if ((Invoke-Phone 'getprop ro.boot.slot_suffix') -ne '_a') { Stop-Here 'the recovery does not run from slot a' }
 $charge = Invoke-Phone 'cat /sys/class/power_supply/battery/capacity'; if ($charge -match '^\d+$' -and [int]$charge -lt 40) { Stop-Here "battery at $charge %, please charge it to at least 40 % first" }
 
 if (-not $Undo -and [bool]$WindowsGB -eq [bool]$RemoveAndroid) { Stop-Here 'say either -WindowsGB <size> (Android stays) or -RemoveAndroid' }

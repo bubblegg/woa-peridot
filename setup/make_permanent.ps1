@@ -11,11 +11,14 @@ function Get-Out([string]$exe, [string]$a) { (cmd.exe /c "`"$exe`" $a 2>&1") -jo
 # the recovery drops the USB connection for a moment while it starts, so every question is asked again before it counts
 function Get-Phone([string]$a, [string]$want, [int]$tries = 8) { for ($i = 0; $i -lt $tries; $i++) { $r = Get-Out $Adb $a; if ($r -match $want) { break }; Start-Sleep 2 }; $r }
 function Stop-Here([string]$m) { Write-Host "STOP: $m" -ForegroundColor Red; exit 1 }
+. "$PSScriptRoot\slot.ps1"
 $sums = [IO.File]::ReadAllText("$PSScriptRoot\checksums.json") | ConvertFrom-Json; $h = (Get-FileHash $img).Hash.ToLower(); if ($h -ne $sums.'boot.img') { Stop-Here 'boot.img is not the one of this kit' }
 $len = (Get-Item $img).Length; if ($len % 4096) { Stop-Here 'boot.img has an unexpected size' }; if (-not (Test-Path "$Backup\boot_a.img")) { Stop-Here 'boot_a.img is missing in the backup: that is your way back' }
+# a recovery that runs from slot b: the slot is changed in fastboot
+if ((Get-Out $Adb 'get-state') -match 'recovery' -and (Get-Phone 'shell getprop ro.boot.slot_suffix' '_[ab]') -match '_b') { $null = Get-Out $Adb 'reboot bootloader'; if (-not (Wait-Fastboot $Fastboot)) { Stop-Here 'the phone did not come to fastboot' } }
 if ((Get-Out $Fastboot 'devices') -match 'fastboot') {
     if ((Get-Out $Fastboot 'getvar product') -notmatch 'product:\s*peridot') { Stop-Here 'this is not a Poco F6 (peridot)' }
-    if ((Get-Out $Fastboot 'getvar current-slot') -notmatch 'current-slot:\s*a') { Stop-Here 'the phone is not set to slot a' }
+    $m = Set-SlotA $Fastboot $Backup; if ($m) { Stop-Here $m }
     # the recovery starts with Android's kernel in boot_a. After an earlier run the kit's image is there, so put Android's back for this one start
     $r = Get-Out $Fastboot "flash boot_a `"$Backup\boot_a.img`""; if ($r -notmatch 'Finished') { Stop-Here "fastboot: $r" }
     'starting the recovery ...'; $null = Get-Out $Fastboot 'reboot recovery'; $sw = [Diagnostics.Stopwatch]::StartNew()

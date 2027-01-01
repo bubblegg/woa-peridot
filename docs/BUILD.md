@@ -61,7 +61,7 @@ does not fit; it never leaves a half-finished kit.
 
 ### Other versions of the phone
 Made and tested with the firmware **`OS2.0.109.0.VNPEUXM`** (HyperOS 2, Android 14, Europe). Others may well work, but have not been tried.
-- The firmware must be in **slot a**. `partition.ps1` checks that.
+- Windows uses the firmware of **slot a**. A phone that fell to slot b is set back by itself, also by the repair (`setup\slot.ps1`), if slot a worked on it before.
 - Wi-Fi board file: the kit uses `bd_n16tgl.elf` (global model). Phones for other countries have another one in the same place; choose it
   with `--board`.
 - Storage: the numbers come from your phone's own partition table. Only the 512 GB model was tried.

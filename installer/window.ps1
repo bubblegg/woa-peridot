@@ -167,12 +167,12 @@ function Start-Step {
         'kit' { if (Test-Path $S.Kit) { $S.Kit = "$work\kit_$(Get-Date -Format yyyyMMdd_HHmm)"; Save-Settings }; Start-Job1 kit @("`"$py`" -I build\kit.py --backup `"$b`" --country $($S.Country) --out `"$($S.Kit)`"") }
         'room' {
             if ($ui.Only.IsChecked) {
-                if (Confirm-It "This deletes Windows and everything in it: programs, files and settings. It cannot be brought back.`n`nRemove Windows?") { Clear-Done room; Start-Job1 side @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Undo -Yes") }; return
+                if (Confirm-It "This deletes Windows and everything in it: programs, files and settings. It cannot be brought back.`n`nRemove Windows?") { Clear-Done room; Start-Job1 side @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Fastboot `"$fb`" -Undo -Yes") }; return
             }
             $how = if ($ui.Keep.IsChecked) { "-WindowsGB $([int]$ui.Size.Value)" } else { '-RemoveAndroid' }
-            if (Confirm-It "This deletes ALL apps, photos and files on the phone, and a Windows that is on it now. They are not in the backup and cannot be brought back.`n`n$(if ($ui.Keep.IsChecked) { "$($ui.TxtW.Text), $($ui.TxtA.Text) (empty)" } else { 'Windows gets everything, Android is removed.' })`n`nErase now?") { Start-Job1 room @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Python `"$py`" $how -Yes") }
+            if (Confirm-It "This deletes ALL apps, photos and files on the phone, and a Windows that is on it now. They are not in the backup and cannot be brought back.`n`n$(if ($ui.Keep.IsChecked) { "$($ui.TxtW.Text), $($ui.TxtA.Text) (empty)" } else { 'Windows gets everything, Android is removed.' })`n`nErase now?") { Start-Job1 room @("$ps partition\partition.ps1 -Backup `"$b`" -Adb `"$adb`" -Fastboot `"$fb`" -Python `"$py`" $how -Yes") }
         }
-        'win' { if (Confirm-It "This formats the Windows partition of the phone. If there is a Windows on it already, everything in it is deleted.`n`nGo on?") { Start-Job1 win @("$ps `"$($S.Kit)\setup\install.ps1`" -Iso `"$($S.Iso)`" -Fastboot `"$fb`" -Yes") -Admin } }
+        'win' { if (Confirm-It "This formats the Windows partition of the phone. If there is a Windows on it already, everything in it is deleted.`n`nGo on?") { Start-Job1 win @("$ps `"$($S.Kit)\setup\install.ps1`" -Iso `"$($S.Iso)`" -Fastboot `"$fb`" -Backup `"$b`" -Yes") -Admin } }
         'keep' { Start-Job1 keep @("$ps `"$($S.Kit)\setup\make_permanent.ps1`" -Backup `"$b`" -Adb `"$adb`" -Fastboot `"$fb`"") }
     }
 }

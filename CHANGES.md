@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.6
+- **A phone that fell to slot b is set back to slot a by itself**, when installing and when repairing, and slot a is marked as good again. Before, the installer stopped
+  there.
+
 ## 2027.1.5
 - **The installer looks for new versions by itself** every time it opens, also before a first installation, and gets them with one button. You never have to
   download it again.
