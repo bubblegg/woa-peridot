@@ -2,12 +2,12 @@
 
 A full Windows 11 on ARM for the Xiaomi Poco F6 (peridot, Snapdragon 8s Gen 3), with an installer that leads you through all of it.
 
+<p align="center"><img src="docs/pictures/phone.png" alt="A Poco F6 with Windows on ARM on its screen" width="720"></p>
+
 <p align="center">
   <a href="https://github.com/bubblegg/woa-peridot/releases/latest/download/F6-Windows-Installer.zip"><img src="https://img.shields.io/badge/Download%20the%20installer-2F6FED?style=for-the-badge" alt="Download the installer" height="44"></a><br>
   <a href="https://github.com/bubblegg/woa-peridot/releases/latest">What is new</a> &nbsp;·&nbsp; <a href="#easy-install">Easy install</a> &nbsp;·&nbsp; <a href="#update">Update</a> &nbsp;·&nbsp; <a href="#what-works-and-what-does-not">What works</a>
 </p>
-
-<p align="center"><img src="docs/pictures/install.png" alt="The installer window: seven steps on the left, here the choice of how much space Windows gets" width="760"></p>
 
 > [!WARNING]
 > This is a hobby port. **Installing deletes everything on the phone.** Everything was developed on **one phone**, and **nobody has installed it on a second
@@ -23,6 +23,8 @@ A full Windows 11 on ARM for the Xiaomi Poco F6 (peridot, Snapdragon 8s Gen 3), 
 1. **[Download the installer](https://github.com/bubblegg/woa-peridot/releases/latest/download/F6-Windows-Installer.zip)** and unpack it into a folder with a short path and without spaces, for example `C:\F6`.
 2. Open **`Install.cmd`**. Windows may warn you, because the file is not signed: *More info*, *Run anyway*.
 3. Choose the Windows image and follow the seven steps.
+
+<p align="center"><img src="docs/pictures/install.png" alt="The installer window: seven steps on the left, here the choice of how much space Windows gets" width="760"></p>
 
 | Step | What the window does |
 | --- | --- |
