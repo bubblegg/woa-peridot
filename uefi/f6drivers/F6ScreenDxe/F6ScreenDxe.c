@@ -8,8 +8,11 @@
 **/
 
 #include <Uefi.h>
+#include <Library/HobLib.h>
 #include <Library/PcdLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
+
+#include "../../Library/PlatformSecLib/F6Panel.h"
 
 #define PICTURE_BASE  0xE3940000ULL      // device tree: cont_splash_region
 #define PICTURE_SIZE  0x2B00000
@@ -45,6 +48,13 @@ F6ScreenEntry (
   )
 {
   STATIC DISPLAY_INFO  Info;             // all zero
+  STATIC EFI_GUID      PanelGuid = F6_PANEL_GUID;
+  VOID                *Hob       = GetFirstGuidHob (&PanelGuid);
+
+  // Which screen the phone has, only to look it up in Windows (variable with the same GUID)
+  if (Hob != NULL) {
+    gRT->SetVariable (L"F6Panel", &PanelGuid, EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS, sizeof (F6_PANEL), GET_GUID_HOB_DATA (Hob));
+  }
 
   Info.Version        = 0x00AA0105;
   Info.Base           = (UINT32)PICTURE_BASE;

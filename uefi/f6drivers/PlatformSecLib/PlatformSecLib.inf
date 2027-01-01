@@ -1,0 +1,32 @@
+## @file
+#  Poco F6: upstream's PalawanPkg/Library/PlatformSecLib plus the search for the kind of screen (F6Panel.h).
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = PlatformSecLib
+  FILE_GUID                      = 7D1E4B90-53AF-4E1C-A6D8-F6A0C3E1D827
+  MODULE_TYPE                    = SEC
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PlatformSecLib
+  CONSTRUCTOR                    = F6PanelConstructor
+
+[Sources]
+  F6Panel.h
+  PlatformSec.c
+
+[Sources.AArch64]
+  AArch64/PlatformHelper.S
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  ArmSmmuDetachLib
+  BaseLib
+  CacheMaintenanceLib
+  HobLib

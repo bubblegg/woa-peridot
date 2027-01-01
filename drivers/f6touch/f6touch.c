@@ -1,10 +1,11 @@
-/* f6touch: touch screen of the Poco F6 (peridot, SM8635). FocalTech FT3683G, exposed as a HID touch screen.
+/* f6touch: touch screen of the Poco F6 (peridot, SM8635), exposed as a HID touch screen. The phone was built with two touch
+ * chips, on the same lines and supplies: FocalTech FT3683G and Goodix GT9916R. The driver takes the one that answers.
  *
  * Lower filter below mshidkmdf on ACPI\F6WA0002 (\_SB.TCH0 in our ACPI table). One thread does everything:
  *   1. Supplies. They belong to the power manager (f6pep): \_SB.PEP0.TPMD describes 1.8 V for the signals (ldob23) and
  *      3.3 V for the chip (ldob13), and Windows has them switched on before this driver starts. Here they are only read
  *      back from the PMIC. Without the right voltages the chip is kept in reset and nothing is sent.
- *   2. Reset (gpio128) and chip ID (0x56 0x72).
+ *   2. Reset (gpio128) and the question which chip it is (FocalTech: ID 0x56 0x72, Goodix: keeps what is written to it).
  *   3. Finger data. The chip pulses gpio129 for every frame. The pin's own edge latch catches the pulse and the thread
  *      looks at it every 4 ms (10 ms when idle).
  *
@@ -12,7 +13,9 @@
  * works through the GPI DMA engine. So the four lines are driven as plain pins: gpio16 in, 17 out, 18 clock, 19 select,
  * SPI mode 0. A 91 byte frame takes well below a millisecond and is only read while the screen is touched.
  *
- * Protocol from the phone's own focaltech_touch.ko: read = reg, 0xA0, lenH, lenL, 3 dummy, data, CRC16 (0x8408).
+ * FocalTech, from the phone's own focaltech_touch.ko: read = reg, 0xA0, lenH, lenL, 3 dummy, data, CRC16 (0x8408).
+ * Goodix "Berlin D", from Linux' goodix_berlin_core.c / goodix_berlin_spi.c (GPL-2.0-or-later), checked against the phone's own
+ * goodix_core.ko: read = 0xF1, address (4 bytes, high first), 3 dummy, data; write = 0xF0, address, data. Checksums are plain sums.
  * Register numbers: live.dtb, pinctrl-cliffs.ko. Log: C:\f6dev\logs\f6touch.log
  */
 #include <ntddk.h>
@@ -44,6 +47,18 @@ NTSYSAPI NTSTATUS NTAPI ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, PLARG
 #define FT_REG_ID2 0x9F
 #define FT_DATA_LEN 91u
 #define FT_HEAD 7u
+
+#define GT_BOOT 0x10000u    /* keeps what is written to it while the chip starts: "are you there" */
+#define GT_VERSION 0x10014u /* 28 bytes: rom id 6, rom version 3, 1, patch id 8, patch version 4, 1, sensor 1, 2, checksum */
+#define GT_VERSION_LEN 28u
+#define GT_INFO 0x10070u    /* description of the chip, begins with its length */
+#define GT_INFO_MAX 1023u
+#define GT_READ_HEAD 8u
+#define GT_WRITE_HEAD 5u
+#define GT_EVENT_HEAD 8u    /* state, request, fingers, 3, checksum; then 8 bytes per finger and a checksum over them */
+#define GT_EVENT_TOUCH 0x80u
+#define GT_EVENT_REQUEST 0x40u
+#define GT_REQUEST_RESET 3u
 
 /* ---------------- HID ---------------- */
 #define MAX_CONTACTS 10
@@ -80,6 +95,9 @@ static const UCHAR g_report_desc[] = {
 };
 static const HID_DESCRIPTOR g_hid_desc = { sizeof(HID_DESCRIPTOR), 0x21, 0x0100, 0x00, 0x01, { 0x22, sizeof(g_report_desc) } };
 
+typedef enum { CHIP_UNKNOWN, CHIP_FOCALTECH, CHIP_GOODIX } chip_t;
+typedef struct { touch_report_t rep; ULONG n; BOOLEAN seen[MAX_CONTACTS]; } frame_t;
+
 typedef struct dev_ctx {
     PUCHAR spi;  /* gpio16..19 */
     PUCHAR gpio; /* gpio128..129 */
@@ -94,6 +112,10 @@ typedef struct dev_ctx {
     USHORT scan;
     ULONGLONG last_scan;
     ULONG n_edges, n_low, n_frames, n_bad, n_reports, n_dropped, n_format, max_x, max_y;
+    chip_t chip;      /* stays once it is known */
+    ULONG gt_data;    /* Goodix: where the finger data is */
+    BOOLEAN gt_reset; /* Goodix: the chip asks for a reset */
+    UCHAR gt_info[GT_INFO_MAX + 1], tx[GT_READ_HEAD + GT_INFO_MAX + 1], rx[GT_READ_HEAD + GT_INFO_MAX + 1]; /* only used by the thread */
 } dev_ctx_t;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(dev_ctx_t, get_ctx)
 
@@ -295,6 +317,107 @@ static NTSTATUS ft_read(_In_ dev_ctx_t *c, _In_ UCHAR reg, _Out_writes_(n) UCHAR
     return st;
 }
 
+/* ---------------- Goodix ---------------- */
+static VOID gt_head(_Out_writes_(5) UCHAR *tx, _In_ UCHAR dir, _In_ ULONG addr)
+{
+    tx[0] = dir;
+    tx[1] = (UCHAR)(addr >> 24);
+    tx[2] = (UCHAR)(addr >> 16);
+    tx[3] = (UCHAR)(addr >> 8);
+    tx[4] = (UCHAR)addr;
+}
+
+static VOID gt_read(_Inout_ dev_ctx_t *c, _In_ ULONG addr, _Out_writes_(n) UCHAR *out, _In_ ULONG n)
+{
+    RtlZeroMemory(out, n);
+    if (n > sizeof(c->tx) - GT_READ_HEAD) return;
+    RtlZeroMemory(c->tx, GT_READ_HEAD + n);
+    gt_head(c->tx, 0xF1, addr);
+    c->tx[5] = c->tx[6] = c->tx[7] = 0xFF;
+    spi_xfer(c, c->tx, c->rx, GT_READ_HEAD + n);
+    RtlCopyMemory(out, c->rx + GT_READ_HEAD, n);
+}
+
+static VOID gt_write(_Inout_ dev_ctx_t *c, _In_ ULONG addr, _In_reads_(n) const UCHAR *data, _In_ ULONG n)
+{
+    if (n > sizeof(c->tx) - GT_WRITE_HEAD) return;
+    gt_head(c->tx, 0xF0, addr);
+    RtlCopyMemory(c->tx + GT_WRITE_HEAD, data, n);
+    spi_xfer(c, c->tx, c->rx, GT_WRITE_HEAD + n);
+}
+
+static ULONG le16(_In_reads_(2) const UCHAR *d) { return d[0] | (ULONG)d[1] << 8; }
+
+/* The last two bytes are the sum of all before them. A dead line (all 00 or all FF) is no data, although zeros would fit. */
+static BOOLEAN gt_sum_ok(_In_reads_(n) const UCHAR *d, _In_ ULONG n)
+{
+    ULONG i, sum = 0;
+    BOOLEAN dead = TRUE;
+    for (i = 0; i < n; i++) {
+        if (d[i] != 0x00 && d[i] != 0xFF) dead = FALSE;
+        if (i + 2 < n) sum += d[i];
+    }
+    return (BOOLEAN)(!dead && (sum & 0xFFFF) == le16(d + n - 2));
+}
+
+static BOOLEAN gt_present(_Inout_ dev_ctx_t *c)
+{
+    UCHAR v[8], r[8];
+    RtlFillMemory(v, sizeof(v), 0xAA);
+    gt_write(c, GT_BOOT, v, sizeof(v));
+    gt_read(c, GT_BOOT, r, sizeof(r));
+    return (BOOLEAN)(RtlCompareMemory(v, r, sizeof(v)) == sizeof(v));
+}
+
+static BOOLEAN gt_version(_Inout_ dev_ctx_t *c, _Out_writes_(GT_VERSION_LEN) UCHAR *v)
+{
+    gt_read(c, GT_VERSION, v, GT_VERSION_LEN);
+    return gt_sum_ok(v, GT_VERSION_LEN);
+}
+
+/* Finds the address of the finger data in the chip's description: length 2, identity 16, features 10, numbers of lines 4, five lists
+ * of frequencies (number, 2 bytes each), then a block of addresses and lengths, in it the finger data at 44. */
+static BOOLEAN gt_describe(_Inout_ dev_ctx_t *c)
+{
+    UCHAR *d = c->gt_info;
+    ULONG n, i, at = 32;
+    c->gt_data = 0;
+    gt_read(c, GT_INFO, d, 2);
+    n = le16(d);
+    if (n < at + 5 + 48 + 2 || n > GT_INFO_MAX) { ft_log("goodix: length of the chip description %lu", n); return FALSE; }
+    gt_read(c, GT_INFO, d, n);
+    if (!gt_sum_ok(d, n)) { ft_log("goodix: chip description (%lu bytes) damaged", n); return FALSE; }
+    for (i = 0; i < 5; i++) {
+        if (at >= n || d[at] > (i ? 10 : 5)) break;
+        at += 1 + 2 * d[at];
+    }
+    if (i == 5 && at + 48 + 2 <= n) c->gt_data = le16(d + at + 44) | le16(d + at + 46) << 16;
+    if (!c->gt_data) {
+        ft_log("goodix: chip description of an unknown form, %lu bytes, list %lu at %lu", n, i, at);
+        for (i = 0; i + 16 <= n && i < 192; i += 16)
+            ft_log("  %03lu: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", i, d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5],
+                   d[i + 6], d[i + 7], d[i + 8], d[i + 9], d[i + 10], d[i + 11], d[i + 12], d[i + 13], d[i + 14], d[i + 15]);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN gt_start(_Inout_ dev_ctx_t *c)
+{
+    UCHAR v[GT_VERSION_LEN];
+    CHAR id[9];
+    ULONG i;
+    for (i = 0; i < 3 && !gt_version(c, v); i++) if (wait_stop(c, 20)) return FALSE;
+    if (i == 3) { ft_log("goodix: no valid firmware version"); return FALSE; }
+    for (i = 0; i < 8; i++) id[i] = (CHAR)(v[10 + i] >= ' ' && v[10 + i] < 0x7F ? v[10 + i] : 0);
+    id[8] = 0;
+    for (i = 0; i < 3 && !gt_describe(c); i++) if (wait_stop(c, 20)) return FALSE;
+    if (i == 3) return FALSE;
+    c->gt_reset = FALSE;
+    ft_log("goodix %s firmware %02X %02X %02X %02X, finger data at %08X", id, v[18], v[19], v[20], v[21], c->gt_data);
+    return TRUE;
+}
+
 /* ---------------- HID reports ---------------- */
 static NTSTATUS copy_out(_In_ WDFREQUEST r, _In_reads_bytes_(len) const VOID *src, _In_ size_t len)
 {
@@ -347,13 +470,93 @@ static VOID lift_all(_Inout_ dev_ctx_t *c)
     if (m) send_report(c, &rep, m);
 }
 
+/* One finger of a frame, in 1/16 pixels as both chips count. */
+static VOID add_finger(_Inout_ dev_ctx_t *c, _Inout_ frame_t *f, _In_ ULONG id, _In_ ULONG x, _In_ ULONG y, _In_ BOOLEAN lifted)
+{
+    contact_t *t;
+    if (id >= MAX_CONTACTS || f->seen[id] || f->n >= MAX_CONTACTS) return;
+    x >>= 1;
+    y >>= 1;
+    if (x > c->max_x) c->max_x = x;
+    if (y > c->max_y) c->max_y = y;
+    if (x > LX) x = LX;
+    if (y > LY) y = LY;
+    f->seen[id] = TRUE;
+    t = &f->rep.c[f->n];
+    if (lifted) {
+        if (!c->down[id]) return;
+        c->down[id] = 0;
+    } else {
+        if (!c->down[id] && c->down_logged < 40) { c->down_logged++; ft_log("finger %lu down x=%lu y=%lu", id, x, y); }
+        c->down[id] = 1;
+        c->lx[id] = (USHORT)x;
+        c->ly[id] = (USHORT)y;
+        t->tip = 1;
+    }
+    t->cid = (UCHAR)id;
+    t->x = (USHORT)x;
+    t->y = (USHORT)y;
+    f->n++;
+}
+
+static VOID end_frame(_Inout_ dev_ctx_t *c, _Inout_ frame_t *f)
+{
+    ULONG i;
+    for (i = 0; i < MAX_CONTACTS && f->n < MAX_CONTACTS; i++)
+        if (c->down[i] && !f->seen[i]) { /* no longer listed: lifted */
+            f->rep.c[f->n].cid = (UCHAR)i;
+            f->rep.c[f->n].x = c->lx[i];
+            f->rep.c[f->n].y = c->ly[i];
+            f->n++;
+            c->down[i] = 0;
+        }
+    for (c->ndown = 0, i = 0; i < MAX_CONTACTS; i++) c->ndown += c->down[i];
+    if (f->n) send_report(c, &f->rep, f->n);
+}
+
 /* Reads one frame and reports it. FALSE if the frame could not be read. */
-static BOOLEAN service(_Inout_ dev_ctx_t *c)
+static BOOLEAN gt_service(_Inout_ dev_ctx_t *c)
+{
+    UCHAR d[GT_EVENT_HEAD + 8 * MAX_CONTACTS + 2], zero = 0;
+    frame_t f;
+    ULONG i, pts, sum = 0;
+    BOOLEAN ok = TRUE;
+    gt_read(c, c->gt_data, d, GT_EVENT_HEAD + 2 * 8 + 2); /* enough for two fingers, as Android does it */
+    c->n_frames++;
+    if (!d[0]) return TRUE; /* nothing new */
+    for (i = 0; i < GT_EVENT_HEAD - 2; i++) sum += d[i];
+    if (sum != le16(d + GT_EVENT_HEAD - 2)) { c->n_bad++; return FALSE; } /* not taken back: the chip offers it again */
+    if (c->raw_logged < 16 && (d[2] & 0x0F)) {
+        c->raw_logged++;
+        ft_log("raw %02X %02X %02X %02X %02X %02X %02X %02X | %02X %02X %02X %02X %02X %02X %02X %02X", d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9],
+               d[10], d[11], d[12], d[13], d[14], d[15]);
+    }
+    pts = d[2] & 0x0F;
+    if (d[0] & GT_EVENT_TOUCH) {
+        if (pts > MAX_CONTACTS) { c->n_format++; pts = 0; ok = FALSE; }
+        if (pts > 2) gt_read(c, c->gt_data + GT_EVENT_HEAD + 2 * 8, d + GT_EVENT_HEAD + 2 * 8, (pts - 2) * 8 + 2);
+        if (pts && !gt_sum_ok(d + GT_EVENT_HEAD, pts * 8 + 2)) ok = FALSE;
+        if (ok) {
+            RtlZeroMemory(&f, sizeof(f));
+            for (i = 0; i < pts; i++) {
+                const UCHAR *p = d + GT_EVENT_HEAD + 8 * i;
+                if ((p[0] & 0x0D) == 1) continue; /* a pen */
+                add_finger(c, &f, p[0] >> 4, le16(p + 2), le16(p + 4), FALSE);
+            }
+            end_frame(c, &f);
+        } else c->n_bad++;
+    }
+    if ((d[0] & GT_EVENT_REQUEST) && d[2] == GT_REQUEST_RESET) c->gt_reset = TRUE;
+    gt_write(c, c->gt_data, &zero, 1); /* taken: the chip may put the next one there */
+    return ok;
+}
+
+/* Reads one frame and reports it. FALSE if the frame could not be read. */
+static BOOLEAN ft_service(_Inout_ dev_ctx_t *c)
 {
     UCHAR d[FT_DATA_LEN];
-    touch_report_t rep;
-    BOOLEAN seen[MAX_CONTACTS] = { 0 };
-    ULONG i, m = 0, pts, fmt;
+    frame_t f;
+    ULONG i, pts, fmt;
     NTSTATUS st = ft_read(c, FT_REG_DATA, d, sizeof(d));
     c->n_frames++;
     if (!NT_SUCCESS(st)) { c->n_bad++; return FALSE; }
@@ -366,48 +569,26 @@ static BOOLEAN service(_Inout_ dev_ctx_t *c)
     fmt = d[1] >> 4;
     pts = d[1] & 0x0F;
     if ((fmt != 0 && fmt != 2) || pts > MAX_CONTACTS) { c->n_format++; return TRUE; }
-    RtlZeroMemory(&rep, sizeof(rep));
+    RtlZeroMemory(&f, sizeof(f));
     for (i = 0; i < pts; i++) {
         const UCHAR *p = d + 4 + (fmt == 2 ? 8 : 6) * i;
-        ULONG id = p[2] >> 4, flag = p[0] >> 6, x, y;
-        if (id >= MAX_CONTACTS || seen[id]) continue;
-        x = ((ULONG)(p[0] & 0x0F) << 8) | p[1];
-        y = ((ULONG)(p[2] & 0x0F) << 8) | p[3];
+        ULONG x = ((ULONG)(p[0] & 0x0F) << 8) | p[1], y = ((ULONG)(p[2] & 0x0F) << 8) | p[3];
         if (fmt == 2) { x = (x << 4) | (p[4] >> 4); y = (y << 4) | (p[4] & 0x0F); }
         else { x <<= 4; y <<= 4; }
-        x >>= 1;
-        y >>= 1;
-        if (x > c->max_x) c->max_x = x;
-        if (y > c->max_y) c->max_y = y;
-        if (x > LX) x = LX;
-        if (y > LY) y = LY;
-        seen[id] = TRUE;
-        if (flag == 1) { /* lifted */
-            if (!c->down[id]) continue;
-            c->down[id] = 0;
-        } else {
-            if (!c->down[id] && c->down_logged < 40) { c->down_logged++; ft_log("finger %lu down x=%lu y=%lu format %lu fingers %lu", id, x, y, fmt, pts); }
-            c->down[id] = 1;
-            c->lx[id] = (USHORT)x;
-            c->ly[id] = (USHORT)y;
-            rep.c[m].tip = 1;
-        }
-        rep.c[m].cid = (UCHAR)id;
-        rep.c[m].x = (USHORT)x;
-        rep.c[m].y = (USHORT)y;
-        m++;
+        add_finger(c, &f, p[2] >> 4, x, y, (BOOLEAN)(p[0] >> 6 == 1));
     }
-    for (i = 0; i < MAX_CONTACTS && m < MAX_CONTACTS; i++)
-        if (c->down[i] && !seen[i]) { /* no longer listed: lifted */
-            rep.c[m].cid = (UCHAR)i;
-            rep.c[m].x = c->lx[i];
-            rep.c[m].y = c->ly[i];
-            m++;
-            c->down[i] = 0;
-        }
-    for (c->ndown = 0, i = 0; i < MAX_CONTACTS; i++) c->ndown += c->down[i];
-    if (m) send_report(c, &rep, m);
+    end_frame(c, &f);
     return TRUE;
+}
+
+static BOOLEAN service(_Inout_ dev_ctx_t *c) { return c->chip == CHIP_GOODIX ? gt_service(c) : ft_service(c); }
+
+static BOOLEAN still_there(_Inout_ dev_ctx_t *c, _Out_ UCHAR *id)
+{
+    UCHAR v[GT_VERSION_LEN];
+    *id = 0;
+    if (c->chip == CHIP_GOODIX) return gt_version(c, v);
+    return (BOOLEAN)(NT_SUCCESS(ft_read(c, FT_REG_ID, id, 1)) && *id == 0x56);
 }
 
 /* ---------------- start and main loop ---------------- */
@@ -424,14 +605,24 @@ static BOOLEAN bring_up(_Inout_ dev_ctx_t *c)
     wr(c->gpio, 0x0004, 2);
     if (wait_stop(c, 200)) return FALSE;
     for (i = 0; i < 5; i++) {
-        st = ft_read(c, FT_REG_ID, &id, 1);
-        if (NT_SUCCESS(st)) st = ft_read(c, FT_REG_ID2, &id2, 1);
-        if (NT_SUCCESS(st) && id == 0x56 && id2 == 0x72) break;
+        if (c->chip != CHIP_GOODIX) {
+            st = ft_read(c, FT_REG_ID, &id, 1);
+            if (NT_SUCCESS(st)) st = ft_read(c, FT_REG_ID2, &id2, 1);
+            if (NT_SUCCESS(st) && id == 0x56 && id2 == 0x72) { c->chip = CHIP_FOCALTECH; break; }
+        }
+        /* the question to a Goodix chip writes something: a FocalTech chip gets time to answer first */
+        if (c->chip == CHIP_GOODIX || (c->chip == CHIP_UNKNOWN && i >= 2)) {
+            if (gt_present(c)) { c->chip = CHIP_GOODIX; break; }
+        }
         if (wait_stop(c, 200)) return FALSE;
     }
-    (VOID)ft_read(c, FT_REG_FWVER, &fw, 1);
-    ft_log("chip %02X %02X firmware %02X, %08X after %lu tries", id, id2, fw, st, i + 1);
-    if (id != 0x56 || id2 != 0x72) return FALSE;
+    if (i == 5) { ft_log("no touch chip answers (%02X %02X, %08X)", id, id2, st); return FALSE; }
+    if (c->chip == CHIP_GOODIX) {
+        if (!gt_start(c)) return FALSE;
+    } else {
+        (VOID)ft_read(c, FT_REG_FWVER, &fw, 1);
+        ft_log("chip %02X %02X firmware %02X, %08X after %lu tries", id, id2, fw, st, i + 1);
+    }
     wr(c->gpio, 0x1008, (rd(c->gpio, 0x1008) & ~INTR_MASK) | INTR_FALLING);
     wr(c->gpio, 0x100C, 0);
     ft_log("frame pin config %08X state %lu", rd(c->gpio, 0x1008), rd(c->gpio, 0x1004) & 1);
@@ -448,7 +639,7 @@ VOID ft_thread(PVOID arg)
     ULONG tries = 0, logs = 0;
     BOOLEAN ready = FALSE;
 
-    ft_log("---- f6touch 1.1.0.0 started");
+    ft_log("---- f6touch 1.3.0.0 started");
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
     objs[0] = &c->stop;
     objs[1] = c->timer;
@@ -474,10 +665,11 @@ VOID ft_thread(PVOID arg)
             last_frame = last_touch = now;
             if (service(c)) { c->fail_run = 0; tries = 0; }
             else if (++c->fail_run >= 50) { ft_log("50 unreadable frames: starting the chip again"); lift_all(c); ready = FALSE; continue; }
+            if (c->gt_reset) { ft_log("goodix asks for a reset"); lift_all(c); ready = FALSE; continue; }
         } else if (now - last_check > 50000000 && now - last_touch > 50000000) { /* idle: is the chip still there? */
             UCHAR id = 0;
             last_check = now;
-            if (!NT_SUCCESS(ft_read(c, FT_REG_ID, &id, 1)) || id != 0x56) {
+            if (!still_there(c, &id)) {
                 if (++c->fail_run >= 3) { ft_log("chip does not answer (%02X): starting it again", id); ready = FALSE; }
             } else c->fail_run = 0;
         }
@@ -524,7 +716,7 @@ VOID ft_ioctl(WDFQUEUE q, WDFREQUEST r, size_t out_len, size_t in_len, ULONG cod
         }
         break; }
     case IOCTL_HID_GET_STRING: {
-        static const WCHAR name[] = L"Poco F6 Touch Screen (FT3683G)";
+        static const WCHAR name[] = L"Poco F6 Touch Screen";
         st = copy_out(r, name, sizeof(name));
         break; }
     case IOCTL_HID_SET_FEATURE:

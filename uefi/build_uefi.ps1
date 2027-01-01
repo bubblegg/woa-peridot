@@ -4,7 +4,9 @@
 #   f6drivers\F6AdspDxe      starts the audio, sensor and Wi-Fi processors, gives them their way to the memory, divides the shared cache, switches the 32 kHz clock on
 #   f6drivers\F6GicDxe       hands the interrupt controller over awake (needed for the sleep states of the cores)
 #   f6drivers\F6ScreenDxe    tells the graphics driver about the running screen
-#   f6drivers\AcpiTableUpdateLib   puts the address of the chip data block into the main table
+#   f6drivers\PlatformSecLib       finds out which of the three screens the phone has (the boot loader names it to us), see F6Panel.h
+#   f6drivers\AcpiTableUpdateLib   puts the address of the chip data block and the kind of screen into the main table
+#   panel\*.xml              descriptions of the three screens for the graphics driver
 #   make_ssdt.py             our own ACPI tables (all devices of this phone), sleep states, memory routing, timers
 #   memory_map.patch         memory areas that belong to other processors and must not be given to Windows
 #   left out: the SD card setup (the F6 has no slot, and it puts 2.96 V on the touch chip) and Common\SSDT.aml (hook of a driver-signing tool). Added: FACS, without which hibernation crashes
@@ -32,12 +34,12 @@ foreach ($k in $sdkv.Keys) { Set-Item "env:F6_SDK_$k" $sdkv[$k] }
 
 $cfg = [IO.File]::ReadAllText("$Mu\Resources\Configs\peridot.toml")      # without these two fields the phone's bootloader hangs
 if ($cfg -notmatch 'os_version\s*=\s*"\d+' -or $cfg -notmatch 'os_patch_level\s*=\s*"\d{4}-\d\d') { Stop-Build 'os_version / os_patch_level missing in peridot.toml' }
-$acpi = "$Mu\Silicium-ACPI\Platforms\Xiaomi\peridot"; $pkg = "$Mu\Platforms\Xiaomi\peridotPkg"; $lib = "$pkg\Library\AcpiTableUpdateLib"; $own = 'F6AdspDxe', 'F6GicDxe', 'F6ScreenDxe'
+$acpi = "$Mu\Silicium-ACPI\Platforms\Xiaomi\peridot"; $pkg = "$Mu\Platforms\Xiaomi\peridotPkg"; $libs = 'AcpiTableUpdateLib', 'PlatformSecLib'; $own = 'F6AdspDxe', 'F6GicDxe', 'F6ScreenDxe'
 $files = @{ inf = "$acpi\AcpiTables.inf"; dsc = "$pkg\peridot.dsc"; dxe = "$pkg\Include\DXE.inc"; pil = "$Mu\Binaries\peridot\RawFiles\uefipil.cfg"; bm = "$Mu\Silicon\Qualcomm\QcomPkg\Library\PlatformBootManagerLib\PlatformBootManager.c"
              map = "$pkg\Library\MemoryMapLib\MemoryMapLib.c" }
 $keep = @{}; foreach ($k in $files.Keys) { $keep[$k] = [IO.File]::ReadAllBytes($files[$k]) }
 $utf = { param($k) [Text.Encoding]::UTF8.GetString($keep[$k]) }; $lat = [Text.Encoding]::GetEncoding(28591)
-if ((Test-Path "$pkg\Drivers") -or (Test-Path $lib) -or (& $utf 'inf') -match 'F6TYPEC') { Stop-Build "$Mu still holds changes of an interrupted build. Run: git -C `"$Mu`" checkout . and delete $pkg\Drivers and $lib" }
+if ((Test-Path "$pkg\Drivers") -or @($libs | Where-Object { Test-Path "$pkg\Library\$_" }).Count -or (& $utf 'inf') -match 'F6TYPEC') { Stop-Build "$Mu still holds changes of an interrupted build. Run: git -C `"$Mu`" checkout . and delete $pkg\Drivers and, in $pkg\Library, $($libs -join ' and ')" }
 function Set-Once([string]$text, [regex]$rx, [string]$new, [string]$what) { if ($rx.Matches($text).Count -ne 1) { Stop-Build "$what not found" }; $rx.Replace($text, $new) }
 
 try {
@@ -46,9 +48,9 @@ try {
     [IO.File]::WriteAllText($files.bm, (Set-Once $b '(?s)STATIC\r?\nVOID\r?\nDummyNotify \(.*?\r?\n\}\r?\n\r?\n' '' 'DummyNotify'))
     foreach ($o in $own) { New-Item -ItemType Directory "$pkg\Drivers\$o" -Force | Out-Null; Copy-Item "$PSScriptRoot\f6drivers\$o\*" "$pkg\Drivers\$o" }
     [IO.File]::AppendAllText("$pkg\Drivers\F6AdspDxe\F6AdspDxe.inf", "`n`n[BuildOptions]`n  *_*_*_CC_FLAGS = -DF6_WPSS -DF6_BT -DF6_SOUND -DF6_LLCC -DF6_SENS`n")
-    New-Item -ItemType Directory $lib | Out-Null; Copy-Item "$PSScriptRoot\f6drivers\AcpiTableUpdateLib\*" $lib
-    $a = "  ConfigurationMapLib|peridotPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf`n"; $c = (& $utf 'dsc').Replace("`r`n", "`n"); if (-not $c.Contains($a)) { Stop-Build 'place for AcpiTableUpdateLib not found' }
-    [IO.File]::WriteAllText($files.dsc, $c.Replace($a, "$a  AcpiTableUpdateLib|peridotPkg/Library/AcpiTableUpdateLib/AcpiTableUpdateLib.inf`n").TrimEnd() + "`n" + (($own | ForEach-Object { "  peridotPkg/Drivers/$_/$_.inf`n" }) -join ''))
+    foreach ($o in $libs) { Copy-Item "$PSScriptRoot\f6drivers\$o" "$pkg\Library\$o" -Recurse }
+    $a = "  ConfigurationMapLib|peridotPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf`n"; $c = (& $utf 'dsc').Replace("`r`n", "`n"); if (-not $c.Contains($a)) { Stop-Build 'place for our libraries not found' }
+    [IO.File]::WriteAllText($files.dsc, $c.Replace($a, $a + (($libs | ForEach-Object { "  $_|peridotPkg/Library/$_/$_.inf`n" }) -join '')).TrimEnd() + "`n" + (($own | ForEach-Object { "  peridotPkg/Drivers/$_/$_.inf`n" }) -join ''))
     [IO.File]::WriteAllText($files.dxe, (& $utf 'dxe').TrimEnd() + "`n" + (($own | ForEach-Object { "  INF peridotPkg/Drivers/$_/$_.inf`n" }) -join ''))
 
     # Which firmware the loader may start, from where and into which memory (areas of the phone's own device tree). By name (modem_a): the partition type given there is that of C: too
@@ -60,7 +62,7 @@ try {
     }
     [IO.File]::WriteAllBytes($files.pil, [Text.Encoding]::ASCII.GetBytes($c))
 
-    & $Python -I "$PSScriptRoot\make_ssdt.py" "$acpi\DSDT.aml" "$acpi\F6TYPEC.aml" --gpu --panel "$repo\drivers\f6gfx\panel\n16t.xml" --bt --glink --cluster "$acpi\F6DSDT.aml" --idle "$acpi\F6GTDT.aml" "$Mu\Silicium-ACPI\Silicon\Qualcomm\Palawan\GTDT.aml" | Out-Null
+    & $Python -I "$PSScriptRoot\make_ssdt.py" "$acpi\DSDT.aml" "$acpi\F6TYPEC.aml" --gpu --panels "$PSScriptRoot\panel" --bt --glink --cluster "$acpi\F6DSDT.aml" --idle "$acpi\F6GTDT.aml" "$Mu\Silicium-ACPI\Silicon\Qualcomm\Palawan\GTDT.aml" | Out-Null
     if ($LASTEXITCODE) { Stop-Build 'the ACPI tables could not be made' }
     $c = [Text.Encoding]::ASCII.GetString($keep.inf).Replace("`r`n", "`n")
     foreach ($x in @("  ASL|DSDT.aml`n", "  ASL|F6DSDT.aml`n  ASL|F6TYPEC.aml`n  ASL|F6IORT.aml`n  ASL|Kailua/FACS.aml`n"), @("  ASL|Common/SSDT.aml`n", ''), @("  ASL|Palawan/GTDT.aml`n", "  ASL|F6GTDT.aml`n")) { if (-not $c.Contains($x[0])) { Stop-Build "list of tables: $($x[0].Trim()) not found" }; $c = $c.Replace($x[0], $x[1]) }
@@ -69,7 +71,7 @@ try {
     Push-Location $Mu; try { cmd.exe /c "python `"$PSScriptRoot\run_build.py`" -d peridot -r RELEASE > `"$log`" 2>&1"; $x = $LASTEXITCODE } finally { Pop-Location }
 } finally {
     foreach ($k in $files.Keys) { [IO.File]::WriteAllBytes($files[$k], $keep[$k]) }
-    foreach ($d in $lib, "$pkg\Drivers") { if (Test-Path $d) { [IO.Directory]::Delete($d, $true) } }; foreach ($o in 'F6TYPEC', 'F6GTDT', 'F6DSDT', 'F6IORT') { [IO.File]::Delete("$acpi\$o.aml") }
+    foreach ($d in @($libs | ForEach-Object { "$pkg\Library\$_" }) + "$pkg\Drivers") { if (Test-Path $d) { [IO.Directory]::Delete($d, $true) } }; foreach ($o in 'F6TYPEC', 'F6GTDT', 'F6DSDT', 'F6IORT') { [IO.File]::Delete("$acpi\$o.aml") }
 }
 if ($x) { Get-Content $log -Tail 25; Stop-Build "the build ended with $x, see $log" }
 
@@ -82,7 +84,8 @@ $g = $fv.IndexOf("GTDT$([char]156)$z$z$z"); $test = [ordered]@{
     'sleep states' = [regex]::Matches($fv, 'Kryo(Silver[0-2]|Gold[0-3]|Prime0)\.C[134]\x00').Count -eq 24 -and [regex]::Matches($fv, 'L3Cluster\.D4\x00').Count -eq 1 -and [regex]::Matches($fv, 'ACPI0010\x00').Count -eq 1
     'timers' = $g -ge 0 -and @(0..3 | Where-Object { [int]$fv[$g + 0x34 + 8 * $_] -eq 4 }).Count -eq 4; 'one main table' = [regex]::Matches($fv, 'DSDT[\x00-\xFF]{4}\x02[\x00-\xFF]QCOMM ').Count -eq 1
     'start of the processors' = $fv.Contains((& $id '2D5E0C41-7B3A-4C6D-9E18-F6A0C3E1D824')) -and $fv.Contains('\image\qca6750\wpss') -and $fv -match 'FULL_ADSP2_DTB\r?\nFULL_WPSS\r?\n'
-    'interrupt controller' = $fv.Contains((& $id '8C1B7E52-3F96-4D0A-B2C4-F6A0C3E1D825')); 'screen' = $fv.Contains((& $id '5B0E9D34-61C7-4F2A-8E75-F6A0C3E1D826')) -and $fv.Contains("MDP_REGS$z") -and $fv.Contains('n16t 36 0f 0b Single DSI') -and $fv.Contains('BLCP')
+    'interrupt controller' = $fv.Contains((& $id '8C1B7E52-3F96-4D0A-B2C4-F6A0C3E1D825')); 'screen' = $fv.Contains((& $id '5B0E9D34-61C7-4F2A-8E75-F6A0C3E1D826')) -and $fv.Contains("MDP_REGS$z") -and $fv.Contains('BLCP')
+    'all three screens' = -not @('n16t 36 0f 0b', 'n16t 42 02 0a', 'n16t 42 0a 0c' | Where-Object { -not $fv.Contains("<PanelDescription>$_ Single DSI") }).Count -and $fv.Contains("$([char]8)PNLT$([char]14)$([char]255)$z") -and @(Get-ChildItem "$b\AARCH64" -Recurse -Filter Sec.efi | Sort-Object LastWriteTime | Select-Object -Last 1 | Where-Object { $lat.GetString([IO.File]::ReadAllBytes($_.FullName)).Contains('msm_drm.dsi_display0=') }).Count -eq 1
     'memory routing' = $fv.Contains('F6IORT  '); 'chip data' = $fv.Contains("$([char]8)SOSI$([char]14)") -and $bds.Contains((& $id 'F4E5C7D0-D239-47CB-AACD-7F66EF763238')); 'no SD card setup' = -not $bds.Contains((& $id 'b7972c36-8a4c-4a56-8b02-1159b52d4bfb')) }
 $bad = @($test.Keys | Where-Object { -not $test[$_] }); foreach ($k in $test.Keys) { "$(if ($test[$k]) { 'ok   ' } else { 'BAD  ' }) $k" }; if ($bad.Count) { Stop-Build "parts missing in the result: $($bad -join ', ')" }
 Copy-Item "$Mu\Mu-peridot.img" $Out -Force; "$Out $((Get-Item $Out).Length) bytes"

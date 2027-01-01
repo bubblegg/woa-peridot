@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.4
+- **All three screens of the Poco F6 are supported.** The phone was built with `n16t_36_0f_0b`, `n16t_42_02_0a` and `n16t_42_0a_0c`; until now only the first one worked.
+  The start image asks the phone's boot loader which one is there and uses the description that belongs to it. Tested so far: `n16t_36_0f_0b`.
+- **Touch also works with the second touch chip**, Goodix GT9916R (touch driver 1.3.0.0). The driver finds out by itself which chip the phone has.
+
 ## 2027.1.3
 - **One file to download:** the installer is now a release of its own, `F6-Windows-Installer.zip`.
 - The installer says at once when its folder is in a place where the build tools cannot work, and when it was opened without unpacking the ZIP.

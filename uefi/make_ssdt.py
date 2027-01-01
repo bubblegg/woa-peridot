@@ -20,12 +20,13 @@ r"""Poco F6: extra ACPI table (SSDT) with our devices, next to upstream's DSDT, 
   \_SB.SND0, RPC0, SNS0  only with --glink: speakers (f6snd), files for the sensor hub (f6rpc), motion sensor (f6sns); no resources, only so that Windows installs their drivers by itself
   \_SB.GIO0, UR11, BTH0  only with --bt: the chip's pins (qcgpio), serial port QUP1 SE2 (qcuart8380) and the Bluetooth chip on it (driver package f6bt)
   \_SB.GPU0            only with --screen: display class (_CLS 3.0.0), so Windows' basic display driver runs as a real adapter and calls the panel built in
-  \_SB.GPU0            with --panel <xml> (needs --gpu, instead of --screen): the graphics chip also gets the screen: registers, interrupt, panel description (_ROM), brightness (BLCP)
+  \_SB.GPU0            with --panels <folder> (needs --gpu, instead of --screen): the graphics chip also gets the screen: registers, interrupt, panel description (_ROM), brightness (BLCP).
+                       The phone was built with three screens; \_SB.PNLT (in the DSDT, needs --cluster) is the number of the one at hand, filled in at every start by our AcpiTableUpdateLib
   \_SB.MMU1, MMU0      only with --gpu: memory unit (SMMU) of the graphics chip and the one of all other devices, driver package f6smmu (Qualcomm's qcsmmu8380) from version 2604 on,
                        which touches only the screen's entry of MMU0. Never declare MMU0 with the laptop's own settings, see there
-usage: make_ssdt.py <DSDT.aml> <out F6TYPEC.aml> [<out file: TPMD as Windows hands it to the driver, for tests>] [--glink] [--bt] [--screen | --panel <xml>] [--gpu] [--cluster <out DSDT>] [--idle <out GTDT> <GTDT.aml>]
+usage: make_ssdt.py <DSDT.aml> <out F6TYPEC.aml> [<out file: TPMD as Windows hands it to the driver, for tests>] [--glink] [--bt] [--screen | --panels <folder>] [--gpu] [--cluster <out DSDT>] [--idle <out GTDT> <GTDT.aml>]
 """
-import struct, sys, uuid
+import os, re, struct, sys, uuid
 
 cluster = None
 glink = '--glink' in sys.argv
@@ -34,19 +35,22 @@ bt = '--bt' in sys.argv
 if bt: sys.argv.remove('--bt')
 screen = '--screen' in sys.argv
 if screen: sys.argv.remove('--screen')
-panel = None
-if '--panel' in sys.argv: k = sys.argv.index('--panel'); panel = open(sys.argv[k + 1], 'rb').read(); del sys.argv[k:k + 2]
+panel = []
+if '--panels' in sys.argv:       # <name>.xml in the order of the numbers, which the start firmware gives (F6Panel.h)
+    k = sys.argv.index('--panels'); PANELS = re.findall(r'"(\w+)"', re.search(r'define F6_PANEL_NAMES(.*)', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'f6drivers', 'PlatformSecLib', 'F6Panel.h'), encoding='utf-8').read())[1])
+    panel = [open(os.path.join(sys.argv[k + 1], n + '.xml'), 'rb').read() for n in PANELS]; del sys.argv[k:k + 2]
 gpu = '--gpu' in sys.argv
 if gpu: sys.argv.remove('--gpu')
 if '--cluster' in sys.argv: k = sys.argv.index('--cluster'); cluster = sys.argv[k + 1]; del sys.argv[k:k + 2]
 dsdt = open(sys.argv[1], 'rb').read()
 need = lambda ok, m: ok or sys.exit('STOP: ' + m)
-need(not panel or gpu and not screen, '--panel needs --gpu and excludes --screen'); need(not panel or 0x100 < len(panel) < 0x8000 and panel.startswith(b'<?xml') and b'\0' not in panel, 'panel description')
+need(not panel or gpu and not screen, '--panels needs --gpu and excludes --screen')
+for n, x in zip(PANELS if panel else (), panel): need(0x100 < len(x) < 0x8000 and x.startswith(b'<?xml') and b'\0' not in x and b'<PanelDescription>' + n.replace('_', ' ').encode() in x, 'panel description ' + n)
 need(not gpu or cluster, '--gpu needs --cluster (the entry SOSI goes into the main table)'); need(b'SOSI' not in dsdt, 'SOSI exists already')
 need(dsdt[:4] == b'DSDT' and struct.unpack_from('<I', dsdt, 4)[0] == len(dsdt) and sum(dsdt) & 255 == 0, 'DSDT damaged')
 for s in (b'URS0', b'USB0', b'UFN0'):
     need(dsdt.count(b'\x5b\x82') and s in dsdt, s.decode() + ' missing')
-for s in (b'TYC0', b'RHUB', b'PRT1', b'_DEP', b'PEP0', b'TCH0', b'BTN0', b'TSNC', b'TSS0', b'TZCL', b'TZCM', b'TZSC', b'TZGP', b'PMGL', b'IPCC', b'GLNK', b'IPC0', b'TFTP', b'PDSR', b'RPEN', b'SND0', b'RPC0', b'SNS0', b'WPSS', b'QWLN', b'GIO0', b'UR11', b'BTH0', b'GPU0', b'MMU0', b'MMU1', b'IMM0', b'IMM1', b'PIC0', b'RESI', b'BLCP', b'PCFG'):
+for s in (b'TYC0', b'RHUB', b'PRT1', b'_DEP', b'PEP0', b'TCH0', b'BTN0', b'TSNC', b'TSS0', b'TZCL', b'TZCM', b'TZSC', b'TZGP', b'PMGL', b'IPCC', b'GLNK', b'IPC0', b'TFTP', b'PDSR', b'RPEN', b'SND0', b'RPC0', b'SNS0', b'WPSS', b'QWLN', b'GIO0', b'UR11', b'BTH0', b'GPU0', b'MMU0', b'MMU1', b'IMM0', b'IMM1', b'PIC0', b'RESI', b'BLCP', b'PCF0', b'PNLT'):
     need(s not in dsdt, s.decode() + ' exists already')
 # the port's _PLD exactly as upstream has it: Name(_PLD, Package(1){Buffer(20){..}})
 plds = set(); i = -1
@@ -133,20 +137,22 @@ same = lambda a, b: b'\x93' + a + b
 give = lambda v: b'\xa4' + v
 
 
-def panel_methods(xml):
-    """_ROM(offset, length, 0): the panel description in pieces of at most 4 KB, one zero byte behind the end, as in Qualcomm's tables.
+def panel_methods(xmls):
+    """_ROM(offset, length, 0): the description of the screen at hand (PNLT) in pieces of at most 4 KB, one zero byte behind the end, as in Qualcomm's tables.
+    _STA: a screen we do not know gets no description of another one, the graphics chip is then absent: Windows keeps the picture of the boot firmware.
     BLCP(brightness 0-0xFFFF, the same in nits): the panel command for it: length, then 0x39 (long write), 0x51 (brightness), high byte, low byte; ends with length 0.
     0x877 = mdss-dsi-fac-bl-max-level, 4 = bl-min-level of the panel's node; the high byte goes first (bl-inverted-dbv)."""
-    size = b'\x87PCFG'; L0, L1, A0, A1 = b'\x60', b'\x61', b'\x68', b'\x69'
+    L0, L1, L2, A0, A1 = b'\x60', b'\x61', b'\x62', b'\x68', b'\x69'; size = b'\x87' + L2; kind = path('\\_SB.PNLT')
     op = lambda o, a, b, t=ZERO: bytes([o]) + a + b + t
     store = lambda v, t: b'\x70' + v + t
     meth = lambda n, args, *b: b'\x14' + pkg(path(n) + bytes([args | 8]) + b''.join(b))   # serialized
-    rom = meth('_ROM', 3, when(b'\x92\x95' + A0 + size, give(buf(b'\0'))), store(A1, L1), when(b'\x94' + L1 + num(0x1000), store(num(0x1000), L1)),
-               when(b'\x94' + op(0x72, A0, L1) + size, op(0x74, size, A0, L1)), b'\x5b\x13PCFG' + op(0x77, A0, num(8)) + op(0x77, L1, num(8)) + b'RBUF', give(b'RBUF'))
+    rom = meth('_ROM', 3, *(when(same(kind, num(i)), store(path(f'PCF{i}'), L2)) for i in range(len(xmls))), when(b'\x92\x95' + A0 + size, give(buf(b'\0'))), store(A1, L1), when(b'\x94' + L1 + num(0x1000), store(num(0x1000), L1)),
+               when(b'\x94' + op(0x72, A0, L1) + size, op(0x74, size, A0, L1)), b'\x5b\x13' + L2 + op(0x77, A0, num(8)) + op(0x77, L1, num(8)) + b'RBUF', give(b'RBUF'))
     at = lambda k: b'\x88LBUF' + num(k) + ZERO
     lev = meth('BLCP', 2, name('LBUF', buf(bytes([4, 0, 0, 0, 0x39, 0x51, 0, 0, 0, 0, 0, 0]))), b'\x78' + op(0x77, A0, num(0x877)) + num(0xFFFF) + ZERO + L0,
                when(b'\x95' + L0 + num(4), store(num(4), L0)), store(op(0x7A, L0, num(8)), at(6)), store(op(0x7B, L0, num(255)), at(7)), give(b'LBUF'))
-    return name('PCFG', buf(xml)) + rom + lev
+    sta = meth('_STA', 0, when(b'\x92\x95' + kind + num(len(xmls)), give(ZERO)), give(num(15)))
+    return sta + b''.join(name(f'PCF{i}', buf(x)) for i, x in enumerate(xmls)) + rom + lev
 
 
 def zone(n, i, cpus, psv, crt, tc1=0, tc2=1, tsp=5):
@@ -243,7 +249,7 @@ if gpu:
                  # The 3D core itself (driver package f6gfx), form of Qualcomm's table for the SM8550 without its screen and video entries: qcom,kgsl-3d0@3d00000 up to and with
                  # cx_misc (0x3D00000 - 0x3D9F000: core, RSCC, GMU, clocks; the memory unit behind it is MMU1), interrupt SPI 300 = GSIV 332 level, gmu_pdc 0xB280000. No LPAC
                  # interrupt (301): this chip has no such part. No _CLS, otherwise the basic display driver takes it before our package is there. RESI names the entries of _CRS in order
-                 # With --panel an id of its own: the driver package with the screen part (f6gfx_scr) crashes when the screen's entries are missing, so it must not start on a firmware
+                 # With --panels an id of its own: the driver package with the screen part (f6gfx_scr) crashes when the screen's entries are missing, so it must not start on a firmware
                  # without them, and the other package not here.
                  # QCOM8635 (F6WA000C up to image panel5): Qualcomm's libraries for Vulkan and OpenCL only take a graphics device of the maker QCOM (libgsluser.dll, Windows' device IDs and
                  # DXGI's maker number). The number is our chip's name; not 0C36 / 0D17 of the laptops, otherwise Windows Update offers the laptop driver
@@ -306,6 +312,7 @@ if '--idle' in sys.argv:
         # SOSI: address of the chip data block, filled in at every boot by our AcpiTableUpdateLib. Qualcomm's drivers search the DSDT itself for the name
         # (in steps of 4 KB: without it they read past the end of a short table, blue screen 0x50). Until then a value that cannot be mapped
         q = plen(37)[1]; sosi = b'\x08SOSI\x0e' + struct.pack('<Q', 0xFFFFFFFFFFFF0000) if gpu else b''
+        if panel: sosi += b'\x08PNLT\x0e' + struct.pack('<Q', 0xFF)      # kind of screen, the place in PANELS; 0xFF = unknown
         body = b'\x10' + pkg(dsdt[q:q + 4] + sosi + dsdt[q + 4:first] + box + dsdt[p:end]) + dsdt[end:]
         d = bytearray(dsdt[:36] + body); struct.pack_into('<I', d, 4, len(d)); d[9] = 0; d[9] = -sum(d) & 255; open(cluster, 'wb').write(d); print(f'DSDT: 8 cores put into \\_SB.SYSM, {len(dsdt)} -> {len(d)} bytes')
     sys.argv.remove('--idle')

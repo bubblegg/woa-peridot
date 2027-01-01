@@ -17,6 +17,7 @@
 
 [LibraryClasses]
   AslUpdateLib
+  HobLib
   MemoryAllocationLib
   UefiBootServicesTableLib
 

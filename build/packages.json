@@ -1,6 +1,6 @@
 {
   "note": "Driver packages of the kit in the order of installation, in three stages with a restart after each (setup/phone_setup.ps1). kind: own = our code; settings = our settings for an official driver; patched = official driver with small changes made while building; official = unchanged. cat = name of the catalog if it is not <name>.cat; source = checksum of the sources (build/sources.py). NEVER add Qualcomm's qcglink7280.inf: the phone resets with it.",
-  "boot": {"version": 1, "source": "3c3523b476e34478"},
+  "boot": {"version": 2, "source": "4875c2f5fec0dd9a"},
   "packages": [
     {"name": "f6pep", "stage": 1, "cat": "qcpep.cat", "version": "1.0.8635.47", "source": "60e7222df65ac0f6", "kind": "own", "what": "power, clocks and voltages: first, everything else depends on it"},
     {"name": "f6load", "stage": 2, "version": "1.0.4.0", "source": "ba1d743acf2aa1b3", "kind": "own", "what": "firmware loader for Wi-Fi processor, graphics and video; shared cache"},
@@ -17,7 +17,7 @@
     {"name": "f6wlan", "stage": 2, "version": "1.0.4056.4405", "source": "8b3272621f2cd15c", "kind": "settings", "what": "Wi-Fi: address, board file, country"},
     {"name": "f6urs", "stage": 2, "version": "1.0.0.0", "source": "8bc399f460f850d6", "kind": "settings", "what": "USB controller: PC or device role"},
     {"name": "f6pmgl", "stage": 2, "version": "1.1.0.8", "source": "1a118156e1c96e01", "kind": "own", "what": "USB-C port, charging, battery"},
-    {"name": "f6touch", "stage": 2, "version": "1.1.0.0", "source": "987575987126d929", "kind": "own", "what": "touch screen"},
+    {"name": "f6touch", "stage": 2, "version": "1.3.0.0", "source": "9ec54ab55e3ec6c4", "kind": "own", "what": "touch screen"},
     {"name": "f6btn", "stage": 2, "version": "1.1.0.0", "source": "6e7fcdd29a24e361", "kind": "own", "what": "buttons"},
     {"name": "f6tsens", "stage": 2, "version": "1.0.0.3", "source": "8c67b7bff1fd4eb1", "kind": "own", "what": "temperature protection"},
     {"name": "f6gpio", "stage": 2, "version": "1.0.4056.4401", "source": "cea3fb400778d3cd", "kind": "patched", "what": "pins"},
@@ -27,7 +27,7 @@
     {"name": "qcbtaddvscregistry7280", "stage": 2, "version": "1.0.4056.4400", "kind": "official", "what": "Bluetooth, second half"},
     {"name": "f6smmu", "stage": 2, "version": "1.0.4458.2605", "source": "80db50ee5cdf6be5", "kind": "patched", "what": "memory unit"},
     {"name": "f6iommu", "stage": 2, "version": "1.0.4458.2603", "source": "7293f083c5f8f779", "kind": "patched", "what": "layer above it"},
-    {"name": "f6gfxs", "stage": 3, "cat": "f6gfx.cat", "version": "31.0.148.54", "source": "03e2199fd1691bbe", "kind": "patched", "what": "graphics and screen; for the next start only, never while running"},
+    {"name": "f6gfxs", "stage": 3, "cat": "f6gfx.cat", "version": "31.0.148.54", "source": "5fa8334f01428854", "kind": "patched", "what": "graphics and screen; for the next start only, never while running"},
     {"name": "f6vid", "stage": 3, "version": "1.0.0.15", "source": "288267d0e8276a64", "kind": "own", "what": "video unit"},
     {"name": "f6snd", "stage": 2, "version": "1.0.0.16", "source": "853c343523e2aa53", "kind": "own", "what": "speakers"},
     {"name": "f6rpc", "stage": 2, "version": "1.0.0.5", "source": "d402742f6950dc63", "kind": "own", "what": "files for the sensor hub"},

@@ -14,6 +14,7 @@
   SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
+  HobLib
   PcdLib
   UefiDriverEntryPoint
   UefiRuntimeServicesTableLib
