@@ -13,3 +13,4 @@ VOID cache_wake(VOID);
 NTSTATUS wifi_start(WDFDEVICE dev);
 VOID wifi_stop(VOID);
 VOID wifi_loaded(VOID); /* the Wi-Fi processor has started */
+VOID wifi_look(VOID);   /* something is wrong with it: has it crashed? */

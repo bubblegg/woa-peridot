@@ -141,7 +141,7 @@ static NTSTATUS load(WDFREQUEST req, size_t* n)
     NTSTATUS st = WdfRequestRetrieveInputBuffer(req, sizeof(*in), (PVOID*)&in, &len);
     if (!NT_SUCCESS(st)) return st;
     number = in->number;
-    if (!(number == ZAP_NUMBER && IsEqualGUID(&in->image, &ZAP_IMAGE)) && !(number == VIDEO_NUMBER && IsEqualGUID(&in->image, &VIDEO_IMAGE))) { say("load of processor %u: not supported", in->number); return STATUS_NOT_SUPPORTED; }
+    if (!(number == ZAP_NUMBER && IsEqualGUID(&in->image, &ZAP_IMAGE)) && !(number == VIDEO_NUMBER && IsEqualGUID(&in->image, &VIDEO_IMAGE))) { say("load of processor %u: not supported", in->number); wifi_look(); return STATUS_NOT_SUPPORTED; }
     st = RtlStringCchLengthW(in->path, RTL_NUMBER_OF(in->path), &len);
     if (!NT_SUCCESS(st)) return STATUS_INVALID_PARAMETER;
     st = zap_load(number, in->path); /* before the output is touched: input and output share one buffer */
@@ -158,7 +158,11 @@ static NTSTATUS stop(WDFREQUEST req)
     GUID* in;
     NTSTATUS st = WdfRequestRetrieveInputBuffer(req, sizeof(*in), (PVOID*)&in, NULL);
     if (!NT_SUCCESS(st)) return st;
-    return IsEqualGUID(in, &ZAP_IMAGE) ? zap_stop(ZAP_NUMBER) : IsEqualGUID(in, &VIDEO_IMAGE) ? zap_stop(VIDEO_NUMBER) : STATUS_NOT_SUPPORTED;
+    if (IsEqualGUID(in, &ZAP_IMAGE)) return zap_stop(ZAP_NUMBER);
+    if (IsEqualGUID(in, &VIDEO_IMAGE)) return zap_stop(VIDEO_NUMBER);
+    say("stop of another processor: not supported");
+    wifi_look();
+    return STATUS_NOT_SUPPORTED;
 }
 
 static NTSTATUS state(WDFREQUEST req, size_t* n)
@@ -200,6 +204,7 @@ static VOID answer(WDFQUEUE q, WDFREQUEST req, ULONG code)
     else {
         st = STATUS_NOT_SUPPORTED;
         say("request %08X: not supported", code);
+        wifi_look();
     }
     WdfRequestCompleteWithInformation(req, st, n);
 }

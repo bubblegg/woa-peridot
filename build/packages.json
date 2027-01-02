@@ -3,7 +3,7 @@
   "boot": {"version": 5, "source": "184584ceb55789ab"},
   "packages": [
     {"name": "f6pep", "stage": 1, "cat": "qcpep.cat", "version": "1.0.8635.61", "source": "6f9eb38395325467", "kind": "own", "what": "power, clocks and voltages: first, everything else depends on it"},
-    {"name": "f6load", "stage": 2, "version": "1.0.6.0", "source": "aa87e26100cf4945", "kind": "own", "what": "firmware loader for Wi-Fi processor, graphics and video; shared cache"},
+    {"name": "f6load", "stage": 2, "version": "1.0.6.5", "source": "6f8d8e7ad6271f3d", "kind": "own", "what": "firmware loader for Wi-Fi processor, graphics and video; shared cache"},
     {"name": "f6ipcc", "stage": 2, "version": "1.0.0.2", "source": "9431150537c3ed70", "kind": "own", "what": "doorbell between the processors"},
     {"name": "f6glink", "stage": 2, "version": "1.0.4056.4401", "source": "9ec9e9b6d3996c97", "kind": "settings", "what": "connection to the other processors"},
     {"name": "qcipcrouter7280", "stage": 2, "version": "1.0.4056.4400", "kind": "official", "what": "message router"},

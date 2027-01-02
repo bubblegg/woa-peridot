@@ -188,7 +188,7 @@ static NTSTATUS load_locked(fw_t* w, PCWSTR path)
     st = STATUS_INVALID_IMAGE_FORMAT;
     if (*(ULONG*)f != 0x464C457Fu || f[4] != 1 || *(USHORT*)(f + 42) != sizeof(phdr_t)) goto out;
     n = *(USHORT*)(f + 44);
-    if (n < 2 || n > 32 || *(ULONG*)(f + 28) > len - n * sizeof(phdr_t)) goto out;
+    if (n < 2 || n > 32 || len < n * sizeof(phdr_t) || *(ULONG*)(f + 28) > len - n * sizeof(phdr_t)) goto out;
     ph = (phdr_t*)(f + *(ULONG*)(f + 28));
     for (i = 0; i < n; ++i) {
         if (ph[i].offset > len || ph[i].filesz > len - ph[i].offset || (ph[i].type == 1 && ph[i].filesz > ph[i].memsz)) goto out;

@@ -6,6 +6,9 @@ The newest version is on top. The installer window reads the numbers here (tab *
 - **The phone no longer switches itself off so easily in heavy 3D.** In FurMark the graphics chip has peaks of a few hundredths of a second, far above its average (108.5 °C measured, average 93 °C),
   and our emergency switch-off at 110 °C was too close to them. It is at 115 °C now, still below the 120 °C at which the phone's own hardware cuts off. Speed and the heat brakes are the same as before.
   Tried on one phone: two runs with a fan, of 10 and 2 minutes, went through, but neither reached 110 °C, so the last proof is missing. New start image.
+- **Wi-Fi no longer dies until the next restart because of our own driver.** Since 2027.1.12 the loader driver asked the Wi-Fi processor which voltage it needs. That processor only serves one caller, so after that it refused everything from the real Wi-Fi driver, its wake-up calls too. It stopped itself sooner or later, and switching Wi-Fi off and on failed until a restart. Now the loader only reads along when the Wi-Fi driver asks. Tried on one phone: off and on failed every time before, and works now.
+- If Wi-Fi ever crashes again, the phone keeps the reason in `C:\f6woa\wifi_crash.txt`. Before, the restart wiped it out.
+- Wi-Fi: chips that ask for less than 968 mV get their voltage too, as in Android. Before, they got none. Loader driver 1.0.6.5.
 
 ## 2027.1.18
 - **Updating while Windows runs on the phone** no longer stops with a window "cannot copy qcdx11chpeum.dll" when the update brings a new graphics driver. Windows does not let even an administrator write to the folder for that file, so the update is now installed by Windows itself, as it already was with Mass Storage Mode. Programs that are open do not get in the way.
