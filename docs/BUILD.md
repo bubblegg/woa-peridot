@@ -1,6 +1,6 @@
 # Building your kit
 
-You need a PC with **Windows 11 (24H2 or newer), x64**, about 25 GB of free space, and the finished backup of your phone
+You need a PC with **Windows 11 (24H2 or newer), x64**, about 30 GB of free space for backup, downloads and kit, and the finished backup of your phone
 ([INSTALL, step 1](INSTALL.md#1-back-up-the-phone)). Run all commands in PowerShell, in the folder of this repository.
 
 ## 1. Tools
@@ -21,7 +21,7 @@ The commands below use `work\python\python.exe`; a Python 3.12 or 3.13 of your o
 work\python\python.exe -I build\get.py
 ```
 
-It shows each file with size, source and licence, asks once, downloads, and compares every checksum. A wrong file is thrown away. Together about 2.8 GB:
+It shows each file with size, source and licence, asks once, downloads, and compares every checksum. A wrong file is thrown away. Broken off? Start it again, it goes on where it stopped. Together about 2.8 GB:
 
 | What | From |
 | --- | --- |

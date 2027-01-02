@@ -1,6 +1,6 @@
 # What works and what does not
 
-State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firmware `OS2.0.109.0.VNPEUXM`, Windows 11 26H2 (26300).
+State of 2 January 2027. Everything here was seen on the phone it was developed on: 512 GB, firmware `OS2.0.109.0.VNPEUXM`, Windows 11 26H2 (26300).
 
 ✅ works, ⚠️ works partly, ❌ does not work, ❔ not tried
 
@@ -30,7 +30,7 @@ State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firm
 | Screen over USB-C | the phone's port cannot do it in Android either | ❌ |
 | Accelerometer | with automatic screen rotation | ✅ |
 | Gyroscope, compass | also orientation and tilt for apps. The compass needs to be moved around after a start before it is exact, as in Android | ✅ |
-| Gyroscope, compass, light and proximity sensor | not used, no automatic brightness | ❌ |
+| Light and proximity sensor | not used, no automatic brightness | ❌ |
 | Temperature sensors | used to limit the speed | ✅ |
 | Modern Standby | the whole chip sleeps: its main supply was off for 73 to 92 % of the time in sleeps of 8 to 11 minutes, with Wi-Fi connected. Wakes up at once with the power button. A timer of Windows (a scheduled task with "wake the computer") does not wake it in time, also without the sleep of the whole chip. The battery use of a whole night, and compared with Android, has not been measured | ✅ |
 | Hibernation |  | ✅ |
@@ -46,6 +46,7 @@ State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firm
 | The drivers and the start image in daily use | yes, on one phone |
 | **A complete installation with the window** | **yes, once**, on 29 December 2026: from an empty folder to a finished Windows, on that same phone, Android removed. It started with a backup made earlier |
 | The kit builder | yes: from an empty folder it makes the same packages and the same start image as on that phone (but for dates and signatures) |
+| A download that breaks off, a phone that goes off while room is made | only on the PC, with a made-up server and a made-up phone |
 | Fetch tool | tools, Git, the graphics driver and Mu-Silicium downloaded for real; for the other files copies from earlier were used, with the same checksums |
 | Files over USB | yes, on that phone, also asleep and awake again during a copy, and through hibernation (this needs `f6pmgl` 1.1.0.8 and the `f6files` that came with it: with the version before, hibernating with a PC on the cable ended in a blue screen, 0x9F). Hibernating in the middle of a copy has not been tried. Needs 2027.1.14 on a phone that was set up only with this project |
 | Update without installing Windows again | yes, on that phone: two drivers and one setting, one restart, everything right afterwards. Not tried: a new start image, a new graphics driver, and a phone with a version before 2027.1.2 |
@@ -55,7 +56,7 @@ State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firm
 | Backup | done on that phone with an earlier version of the script |
 | Partition table | yes, also over a Windows that was there before; 256 GB only on files, with a made-up phone |
 | Removing Windows again | only on files and a simulated phone |
-| Any second phone, other firmware, 256 GB | **no** |
+| Other phones, other firmware, 256 GB | a few people are trying it on their phones. Not tested by us |
 
 ## Good to know
 - **Interrupts stay on their core.** Windows normally moves them around; on this phone that can crash Qualcomm's hypervisor, which is signed and cannot be corrected.

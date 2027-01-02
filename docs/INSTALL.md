@@ -1,7 +1,7 @@
 # Installing
 
 > [!WARNING]
-> **So far this was installed completely on one phone only**, the one it was developed on ([what was tested](STATUS.md)). If you have another one, you are
+> **This was developed and tested on one phone** ([what was tested](STATUS.md)); a few people are trying it on theirs. You are
 > a tester: take only a phone you can do without, and please [report](../CONTRIBUTING.md) how it went.
 >
 > **All apps, photos and files on the phone are deleted.** Copy what you want to keep to another place first; the backup below does not contain them.
@@ -92,6 +92,8 @@ Connect the phone to a PC with a USB cable. The phone asks **Show your files to 
 ## If something goes wrong
 | What you see | What to do |
 | --- | --- |
+| A download breaks off | start the step again, it goes on where it stopped |
+| The phone went off, or the cable came loose, while room was made for Windows | start the recovery again and press the same button again. It puts the old table back if the new one was only written in part, and goes on |
 | Phone stuck at the logo or a blue screen | hold *Power* for about 10 seconds, then fastboot and `fastboot boot boot.img` again |
 | The log says `STOPPED: stage ...` | the setup gave up after two tries, so the phone cannot restart for ever. Look at the last driver named in `C:\f6woa\setup.log` and report it |
 | Windows does not start after an update or a broken driver | tab **Update**, tick **Repair** (see [Repair](#repair)). Windows, programs and files stay |
