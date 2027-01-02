@@ -55,6 +55,7 @@ State of 2 January 2027. Everything here was seen on the phone it was developed 
 | Keeping Android next to Windows | only on files and a simulated phone |
 | Recoveries | OrangeFox R12.0 only |
 | Backup | done on that phone with an earlier version of the script |
+| Saving single partitions (tab *Tools*) | only with a made-up phone so far |
 | Partition table | yes, also over a Windows that was there before; 256 GB only on files, with a made-up phone |
 | Removing Windows again | only on files and a simulated phone |
 | Other phones, other firmware, 256 GB | a few people are trying it on their phones. Not tested by us |

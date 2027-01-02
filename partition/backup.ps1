@@ -5,18 +5,13 @@
 param([Parameter(Mandatory)][string]$Out, [string]$Adb = 'adb.exe', [string]$Skip = '^userdata$',
       [string]$Only = '.', [long]$MinMB = 0, [long]$MaxMB = 1048576, [string]$Tag = 'all', [switch]$NoGpt)   # split into parts that can run side by side
 $Out = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).Path, $Out))
-function Invoke-Phone([string]$c) { & $adb shell $c }
 $have = @(Get-ChildItem $Out -Filter "checksums_$Tag.csv" -ErrorAction SilentlyContinue) + @(if ($Tag -eq 'all') { Get-ChildItem $Out -Filter 'checksums*.csv' -ErrorAction SilentlyContinue })
 if ($have.Count -and -not @($have | ForEach-Object { Import-Csv $_.FullName } | Where-Object Result -eq 'DIFFERENT').Count) { 'STOP: there is a finished backup in this folder already, it is not overwritten. Use it ("I already have one" in the installer window) or choose another folder'; exit 2 }
 
-. "$PSScriptRoot\recovery.ps1"; $m = Test-Recovery $Adb; if ($m) { "STOP: $m"; exit 2 }
+. "$PSScriptRoot\recovery.ps1"; . "$PSScriptRoot\phone_parts.ps1"; $m = Test-Recovery $Adb; if ($m) { "STOP: $m"; exit 2 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
-# Settle the small file systems so that they do not change between copy and check
-Invoke-Phone 'sync; for m in /persist /mnt/vendor/persist /metadata; do umount $m 2>/dev/null; done; sync' | Out-Null
-
-$list = Invoke-Phone 'for p in /dev/block/by-name/*; do r=$(readlink -f $p); echo "$(basename $p) $r $(blockdev --getsize64 $r)"; done' |
-    ForEach-Object { $f = $_.Trim() -split '\s+'; if ($f.Count -eq 3) { [pscustomobject]@{ Name = $f[0]; Dev = $f[1]; Size = [long]$f[2] } } }
+$list = @(Get-PhoneParts $Adb)
 $luns  = @($list | Where-Object { $_.Name -match '^sd[a-z]$' })
 $parts = @($list | Where-Object { $_.Name -notmatch '^sd[a-z]$' -and $_.Name -notmatch $Skip -and $_.Dev -notmatch '/(dm-|mapper/)' } | Sort-Object Size)   # dm-* (system, vendor, ...) are inside super
 if ($parts.Name -contains 'win' -and (Test-Path "$Out\gpt_sda_first1M.img")) { 'The phone is divided for Windows already. Looking for what is missing in the backup from before ...'; & "$PSScriptRoot\complete_backup.ps1" -Backup $Out -Adb $Adb; exit $LASTEXITCODE }
@@ -28,25 +23,9 @@ $free = (Get-PSDrive ($Out.Substring(0, 1))).Free
 if ($all -lt 100 -or $luns.Count -lt 6) { 'STOP: partition list looks incomplete'; exit 2 }
 if ($free -lt $need + 5GB) { "STOP: only $([math]::Round($free / 1GB, 1)) GB free"; exit 2 }
 
-function Copy-Part($name, $ddArgs, $size) {
-    $f = "$Out\$name.img"
-    foreach ($try in 1, 2) {
-        cmd.exe /c "`"$adb`" exec-out `"dd $ddArgs 2>/dev/null`" > `"$f`""
-        $p = ((Invoke-Phone "dd $ddArgs 2>/dev/null | sha256sum") -split '\s+')[0]
-        $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLower(); $len = (Get-Item -LiteralPath $f).Length
-        if ($p -eq $h -and $len -eq $size) { return [pscustomobject]@{ Name = $name; Size = $len; SHA256 = $h; Result = 'same' } }
-    }
-    [pscustomobject]@{ Name = $name; Size = $len; SHA256 = $h; Result = 'DIFFERENT' }
-}
-
-$res = @()
-if (-not $NoGpt) { foreach ($l in $luns) {                                   # partition tables: first and last MiB of each unit
-    $mb = [math]::Floor($l.Size / 1MB)
-    $res += Copy-Part "gpt_$($l.Name)_first1M" "if=$($l.Dev) bs=1048576 count=1" 1MB
-    $res += Copy-Part "gpt_$($l.Name)_last1M" "if=$($l.Dev) bs=1048576 skip=$($mb - 1)" ($l.Size - ($mb - 1) * 1MB)
-} }
+$res = @(); if (-not $NoGpt) { $res += @(Copy-Tables $Adb $Out $luns) }
 foreach ($p in $parts) {
-    $r = Copy-Part $p.Name "if=$($p.Dev) bs=1048576" $p.Size; $res += $r
+    $r = Copy-Part $Adb $Out $p.Name "if=$($p.Dev) bs=1048576" $p.Size; $res += $r
     if ($r.Result -ne 'same' -or $p.Size -gt 200MB) { "$($r.Result) $($p.Name) $([math]::Round($p.Size / 1MB)) MB" }
 }
 $list | Export-Csv "$Out\partition_list_$Tag.csv" -NoTypeInformation -Encoding utf8

@@ -49,8 +49,11 @@ tab brings all drivers anew through fastboot or the recovery. Windows, your prog
 
 <p align="center"><img src="docs/pictures/update.png" alt="The tab Update: the drivers on the phone next to those of this version" width="760"></p>
 
-## What works and what does not
-✅ works, ⚠️ works partly, ❌ does not work, ❔ not tried
+## Save partitions
+The tab **Tools** saves partitions of the phone to the PC, without installing anything: a full backup (about 11 GB), or only the ones you tick, such as the start image or the
+calibration. Every file is compared with the phone. The phone has to be in the recovery. [More](docs/INSTALL.md#save-single-partitions)
+
+## What works and what does not✅ works, ⚠️ works partly, ❌ does not work, ❔ not tried
 
 | Feature | Description | State |
 | --- | --- | :---: |
@@ -88,7 +91,7 @@ official parts from their makers, checks them, and takes your phone's own firmwa
 | `build/` | fetch tool, kit builder, compiler settings, list of the driver packages |
 | `drivers/` | our drivers and the scripts that adapt official ones |
 | `owner/` | takes firmware, calibration and keys out of your own backup |
-| `partition/` | backup, partition table, way back |
+| `partition/` | backup, saving single partitions, partition table, way back |
 | `setup/` | installer (PC), setup and check (phone) |
 | `uefi/` | start image: our additions to [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) |
 | `vendor/` | patches for three settings files of Qualcomm |

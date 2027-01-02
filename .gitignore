@@ -2,6 +2,7 @@
 work/
 kit*/
 backup*/
+saved/
 __pycache__/
 *.pyc
 *.img

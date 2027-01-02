@@ -2,8 +2,13 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
-## 2027.1.23
-- **The microphones work.** Windows shows the bottom and the top microphone as one stereo microphone. Recording and playing at the same time works. Driver `f6snd` 1.0.0.26.
+## 2027.1.24
+- **New tab *Tools*: save partitions of the phone without installing anything.** Either a full backup, or only the partitions you tick in a list with names, sizes and what they are for. One button ticks the calibration that only your phone has. Every file is compared with the phone, every run gets its own new folder, and nothing is overwritten. The phone has to be in the recovery; the tab can start it from fastboot.
+- A full backup from this tab is the same as the one of step 2 and can be used there with *I already have one*.
+- The backup shows how far it is while it copies the large partitions.
+- By hand: `partition\save_partitions.ps1`. No driver changed.
+
+## 2027.1.23- **The microphones work.** Windows shows the bottom and the top microphone as one stereo microphone. Recording and playing at the same time works. Driver `f6snd` 1.0.0.26.
 - **Proximity sensor.** This phone has no chip for it. Like Android, the audio processor now sends ultrasound through the earpiece and listens with a microphone. Programs see a normal Windows proximity sensor. It reports *near* when the phone is lifted to the ear, and it runs only while a program asks for it. The parts for it come from your own Android backup; if a backup does not have them, everything else still works. Drivers `f6sns` 1.0.0.21 and `f6rpc` 1.0.0.11.
 - New start image: it lets the audio processor fetch these parts.
 

@@ -31,6 +31,23 @@ unpack it into a folder with a short path and without spaces, for example `C:\F6
 3. **Copy the folder to a second place.** It holds your phone's own calibration and radio data. If they are lost, nobody can replace them. Keep them
    private: they identify your phone.
 
+### Save single partitions
+The tab **Tools** of `Install.cmd` does the same backup at any time, or saves only the partitions you tick. It needs nothing but adb and fastboot, which it fetches by itself (8 MB).
+The phone has to be in the recovery. Each run makes a new folder; nothing is overwritten. Your apps, photos and files, and the Windows partition, are not included.
+
+- **Windows starts by itself on the phone?** The recovery needs Android's start image and cannot start as it is. Bring the phone to fastboot and press *Start the recovery*: the tab
+  asks, and writes Android's start image from your backup. Windows then does not start until you bring it back with the tab **Update** and the tick **Repair**.
+- A full backup of a phone that is divided for Windows already cannot be used for installing. Keep the one from before.
+
+By hand, with the phone in the recovery:
+
+```
+powershell -ExecutionPolicy Bypass -File partition\save_partitions.ps1 -Out D:\f6_parts -Only "boot_a,persist,gpt"
+powershell -ExecutionPolicy Bypass -File partition\save_partitions.ps1 -Out D:\f6_backup2 -All
+```
+
+`gpt` stands for the partition tables of all storage units.
+
 ## 2. Build your kit
 See [BUILD.md](BUILD.md). You get a folder, here `D:\f6_kit`.
 
