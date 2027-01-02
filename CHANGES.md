@@ -3,6 +3,7 @@
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
 ## 2027.1.18
+- **Updating while Windows runs on the phone** no longer stops with a window "cannot copy qcdx11chpeum.dll" when the update brings a new graphics driver. Windows does not let even an administrator write to the folder for that file, so the update is now installed by Windows itself, as it already was with Mass Storage Mode. Programs that are open do not get in the way.
 - **Battery for older programs.** Programs that ask for the battery the older way (WMI: `root\wmi`, classes such as `BatteryStatus`) get an answer. Windows' own display and newer programs had it already. Driver `f6pmgl` 1.1.0.9.
 - **Power driver:** it had a door for administrators' tools that could only end in a blue screen, because the code behind it needs far more memory than Windows gives a driver. Such requests are refused now. Nothing used it in daily life. Power driver 1.0.8635.61.
 - **Video:** the phone could crash in rare cases when a program closed a video, because the driver still used the closed stream for a moment. Fixed, together with three rarer cases of the same kind. Video driver 1.0.0.17. Damaged HEVC and AV1 videos that a player does not check itself can no longer hang it.

@@ -10,7 +10,7 @@
 # The running drivers are never stopped: each new one is only registered for its device and runs from the next start on. Swapping the graphics driver while it runs can hang the phone,
 # and most others only work together with each other's right version. Nothing is ever replaced by something older.
 param([switch]$Install, [switch]$After, [switch]$Look, [switch]$Repair, [switch]$FromPC)
-$ErrorActionPreference = 'Stop'; $home1 = "$env:SystemDrive\f6woa"; $log = "$home1\update.log"; $key = 'HKLM:\SOFTWARE\F6WoA'; $task = 'F6WoAUpdate'; $window = 'F6WoAUpdateWindow'
+$ErrorActionPreference = 'Stop'; $home1 = "$env:SystemDrive\f6woa"; $log = "$home1\update.log"; $key = 'HKLM:\SOFTWARE\F6WoA'; $task = 'F6WoAUpdate'; $window = 'F6WoAUpdateWindow'; $work = 'F6WoAInstall'
 function Say([string]$s) { Write-Host "  $s"; if (Test-Path $home1) { foreach ($i in 1..10) { try { "$(Get-Date -Format 's') $s" | Out-File $log -Append -Encoding utf8 -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 } } } }      # the window that shows the progress reads it at the same time: never stop because of that
 function Set-Mark([string]$n, $v, [string]$type = 'String') { if (-not $Look) { if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }; Set-ItemProperty $key $n $v -Type $type } }
 function Read-Inf([string]$f) { $t = [IO.File]::ReadAllText($f); if ($t.IndexOf([char]0) -ge 0) { $t = [IO.File]::ReadAllText($f, [Text.Encoding]::Unicode) }; $t }
@@ -28,7 +28,21 @@ if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
 if ($After) {
     $ErrorActionPreference = 'Continue'; Say 'the phone has restarted, checking it in a minute'; Start-Sleep 60
     $r = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\check.ps1"); $n = $LASTEXITCODE; foreach ($l in $r) { Say "  $l" }
-    Set-Mark Update $(if ($n) { "done, $n point(s) wrong" } else { 'done' }); Say 'finished'; Unregister-ScheduledTask $task, $window -Confirm:$false -ErrorAction SilentlyContinue; Write-VolumeCache $env:SystemDrive[0]; exit 0
+    Set-Mark Update $(if ($n) { "done, $n point(s) wrong" } else { 'done' }); Say 'finished'; Unregister-ScheduledTask $task, $window, $work -Confirm:$false -ErrorAction SilentlyContinue; Write-VolumeCache $env:SystemDrive[0]; exit 0
+}
+
+# The installation itself runs as Windows (SYSTEM), as in an update from outside. Files of the graphics driver go to C:\Windows\SyChpe32, where even an administrator may not write:
+# Windows then opened a window "cannot copy qcdx11chpeum.dll" and the update could not go on. A task has no window, so this one shows what the task writes into the log
+function Install-AsWindows {
+    if (-not $Look) { Remove-Item $log -Force -ErrorAction SilentlyContinue }; $n = @(Get-Content $log -ErrorAction SilentlyContinue).Count
+    $a = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$home1\new\setup\update.ps1`" -Install$(if ($Look) { ' -Look' })"; $c = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+    Register-ScheduledTask $work -Action $a -Principal (New-ScheduledTaskPrincipal -UserId SYSTEM -RunLevel Highest) -Settings $c -Force | Out-Null; Start-ScheduledTask $work; $t0 = Get-Date
+    while ($true) {
+        Start-Sleep 1; $r = (Get-ScheduledTaskInfo $work).LastTaskResult; $end = (Get-ScheduledTask $work).State -eq 'Ready' -and $r -notin 267009, 267011      # running, not started yet
+        $l = @(Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue); while ($n -lt $l.Count) { Write-Host "  $($l[$n] -replace '^\S+ ')"; $n++ }
+        if ($end) { break }; if ($r -eq 267011 -and ((Get-Date) - $t0).TotalSeconds -gt 60) { throw 'Windows did not start the installation' }
+    }
+    Unregister-ScheduledTask $work -Confirm:$false -ErrorAction SilentlyContinue; if ($r) { $s = "$((Get-ItemProperty $key -ErrorAction SilentlyContinue).Update)"; if (-not $Look -and $s -notlike 'stopped*') { throw "the installation ended too early ($r)" } }; -not $r
 }
 
 if (-not $Install) {
@@ -44,7 +58,7 @@ if (-not $Install) {
         Set-Mark Package $want.Substring(0, 12); Set-Mark Update 'installing'      # the PC waits for the result of this very package
         if (Test-Path "$home1\new") { Remove-Item -LiteralPath "$home1\new" -Recurse -Force }
         Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, "$home1\new")
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$home1\new\setup\update.ps1" -Install $(if ($Look) { '-Look' }); $ok = -not $LASTEXITCODE
+        $ok = Install-AsWindows
         if (-not $Look) { Get-ChildItem (Split-Path $PSScriptRoot) -Directory -Filter 'F6_update*' | Where-Object { Test-Path "$($_.FullName)\UPDATE.cmd" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }      # they hold keys of this phone
     } catch { Write-Host "  STOPPED: $($_.Exception.Message)" -ForegroundColor Red; Set-Mark Update "stopped: $($_.Exception.Message)" }
     if ($Look) { exit [int](-not $ok) }
@@ -66,10 +80,12 @@ public static class NextStart {
   [DllImport(S, SetLastError = true, EntryPoint = "SetupDiEnumDriverInfoW")] static extern bool EnumD(IntPtr l, IntPtr d, uint t, uint i, IntPtr r);
   [DllImport(S, SetLastError = true, EntryPoint = "SetupDiSetSelectedDriverW")] static extern bool Sel(IntPtr l, IntPtr d, IntPtr r);
   [DllImport(S, SetLastError = true)] static extern bool SetupDiCallClassInstaller(uint f, IntPtr l, IntPtr d);
+  [DllImport(S)] static extern bool SetupSetNonInteractiveMode(bool on);
   static IntPtr Buf(int size, int cb) { IntPtr p = Marshal.AllocHGlobal(size); for (int i = 0; i < size; i++) Marshal.WriteByte(p, i, 0); Marshal.WriteInt32(p, cb); return p; }
   static string E(string w) { return w + " failed " + Marshal.GetLastWin32Error().ToString("X8"); }
   // "ok", "other" (this INF is not for this device) or what went wrong
   public static string Run(string id, string inf) {
+    SetupSetNonInteractiveMode(true);      // a question of Windows that nobody sees would stop the update for ever; this way it is an error with a number
     IntPtr l = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero), d = Buf(32, 32), p = Buf(584, 584), r = Buf(1568, 1568);
     try {
       if (!Open(l, id, IntPtr.Zero, 0, d)) return E("opening the device"); if (!GetP(l, d, p)) return E("reading its settings");
