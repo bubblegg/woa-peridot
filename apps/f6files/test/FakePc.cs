@@ -24,7 +24,7 @@ class Pipe : ILink
     public byte[] ReadPc() { MemoryStream m = new MemoryStream(); while (true) { byte[] p; if (!ToPc.TryTake(out p, 20000)) throw new Exception("the phone does not answer"); m.Write(p, 0, p.Length); if (p.Length < 512) return m.ToArray(); } }
 }
 
-static class FakePc
+static partial class FakePc
 {
     static Pipe pipe; static uint tid; static int bad, good;
     static void Check(bool ok, string what) { if (ok) good++; else { bad++; Console.WriteLine("WRONG  " + what); } }
@@ -50,10 +50,14 @@ static class FakePc
     static byte[] Info(string name, int format, uint size) { return Join(U32(0), U16(format), U16(0), U32(size), new byte[26], new byte[14], Str(name), Str(""), Str("20200102T030405"), Str("")); }
     static Dictionary<string, uint> Dir(uint store, uint parent) { return A32(Ask(0x1007, store, 0, parent).Data).ToDictionary(h => NameOf(h)); }
 
-    static int Main()
+    // FakePc.exe [seconds of random requests] [seed]
+    static int Main(string[] arg)
     {
+        Server.LongPaths();
         string root = Path.Combine(Path.GetTempPath(), "f6files_test_" + Guid.NewGuid().ToString("N")), docs = root + @"\u\Documents", pics = root + @"\u\Pictures", c = root + @"\c"; foreach (string d in new[] { docs, pics, c + @"\Games\sub" }) Directory.CreateDirectory(d);
-        try { Test(root, docs, pics, c); } catch (Exception e) { bad++; Console.WriteLine("WRONG  " + e); } finally { Directory.Delete(root, true); }
+        int seconds = arg.Length > 0 ? int.Parse(arg[0]) : 5, seed = arg.Length > 1 ? int.Parse(arg[1]) : 1;
+        AppDomain.CurrentDomain.UnhandledException += (o, e) => { Console.WriteLine("WRONG  the program would have ended: " + e.ExceptionObject.ToString().Split((char)10)[0]); Environment.Exit(1); };
+        try { Test(root, docs, pics, c); Rough(root, docs, c, seconds, seed); } catch (Exception e) { bad++; Console.WriteLine("WRONG  " + e); } finally { Directory.Delete(root, true); }
         Console.WriteLine(good + " checks right, " + bad + " wrong"); return bad == 0 ? 0 : 1;
     }
 

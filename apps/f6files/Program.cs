@@ -143,7 +143,7 @@ namespace F6Files
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
         [STAThread] static void Main()
         {
-            bool first; using (Mutex m = new Mutex(true, @"Local\F6Files", out first))
+            Server.LongPaths(); bool first; using (Mutex m = new Mutex(true, @"Local\F6Files", out first))
             {
                 if (!first) return; string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "F6Files"); Directory.CreateDirectory(d); logFile = Path.Combine(d, "log.txt"); Log("---- started");
                 SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); Application.Run(new App());

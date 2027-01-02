@@ -73,6 +73,13 @@ namespace F6Files
         class Item { public uint Id, Parent; public Store Store; public string Path; public bool Root; }
         class Stop : Exception { public int Code; public Stop(int c) { Code = c; } }
 
+        /// <summary>To be called before anything else touches a file: without it .NET refuses every path longer than 260 characters, as for programs from 2010.</summary>
+        public static void LongPaths() { AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false); AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false); }
+        // Windows takes long paths only in this form
+        static string Long(string p) { return p.Length < 240 || p.StartsWith(@"\\") ? p : @"\\?\" + p; }
+        static bool IsDir(string p) { return Directory.Exists(Long(p)); }
+        static bool IsFile(string p) { return File.Exists(Long(p)); }
+
         readonly ILink link; readonly List<Store> stores; readonly object gate = new object();
         readonly Dictionary<uint, Item> items = new Dictionary<uint, Item>(); readonly Dictionary<string, Item> byPath = new Dictionary<string, Item>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, FileSystemWatcher> watch = new Dictionary<string, FileSystemWatcher>(StringComparer.OrdinalIgnoreCase);
@@ -192,13 +199,14 @@ namespace F6Files
             if (!unknown && last % link.MaxPacket == 0) link.ReadEnd();
             return unknown || left == 0;
         }
-        byte[] ReadData() { MemoryStream m = new MemoryStream(); Receive((b, o, n) => { if (m.Length + n > 1 << 20) throw new Stop(General); m.Write(b, o, n); }); return m.ToArray(); }
+        // too much is still read to its end, otherwise the PC and we are out of step
+        byte[] ReadData() { MemoryStream m = new MemoryStream(); bool much = false; Receive((b, o, n) => { if (m.Length + n > 1 << 20) much = true; else m.Write(b, o, n); }); if (much) throw new Stop(General); return m.ToArray(); }
         void Drain() { Receive((b, o, n) => { }); }
 
         long SendFile(Item i, long from, long max)
         {
-            if (Directory.Exists(i.Path)) throw new Stop(BadHandle);
-            using (FileStream f = new FileStream(i.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan))
+            if (IsDir(i.Path)) throw new Stop(BadHandle);
+            using (FileStream f = new FileStream(Long(i.Path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan))
             {
                 long size = f.Length, n = Math.Max(0, Math.Min(max, size - from)); f.Position = Math.Min(from, size); bool whole = max == long.MaxValue;
                 byte[] b = new byte[Chunk]; Array.Copy(Head(n + 12 > All - 1 ? All : (uint)(n + 12), 2, whole ? 0x1009 : 0x101B), b, 12); int fill = 12; long left = n; bool shrank = false; Busy = true;
@@ -219,14 +227,14 @@ namespace F6Files
             Store s = GetStore(par[0] == 0 ? stores[0].Id : par[0]); R r = new R(d); r.Skip(4); int format = r.U16(); r.Skip(2); uint size = r.U32(); r.Skip(26); r.Skip(14); string name = r.Str(); r.Str(); string time = r.Str();
             Item p = par[1] == 0 || par[1] == All ? null : Get(par[1]); string dir = p != null ? p.Path : s.Folder;
             if (dir == null) throw new Stop(Protected);                          // "My files" itself is only a list of folders
-            if (p != null && p.Store != s || !Directory.Exists(dir)) throw new Stop(BadParent);
-            string path = Path.Combine(dir, GoodName(name)); if (File.Exists(path) || Directory.Exists(path)) throw new Stop(Denied);   // never overwrite: the PC asks and deletes the old one first
+            if (p != null && p.Store != s || !IsDir(dir)) throw new Stop(BadParent);
+            string path = Path.Combine(dir, GoodName(name)); if (IsFile(path) || IsDir(path)) throw new Stop(Denied);   // never overwrite: the PC asks and deletes the old one first
             if (size != All && size > new DriveInfo(s.Drive).AvailableFreeSpace) throw new Stop(Full);
             lock (gate)
             {
                 DropPending(); Item i;
-                if (format == 0x3001) { i = Add(path, p, s); try { Directory.CreateDirectory(path); } catch { Remove(i); throw; } }
-                else { i = Add(path, p, s); try { new FileStream(path, FileMode.CreateNew).Dispose(); } catch { Remove(i); throw; } pending = i; pendingSize = size; pendingTime = ParseTime(time); }
+                if (format == 0x3001) { i = Add(path, p, s); try { Directory.CreateDirectory(Long(path)); } catch { Remove(i); throw; } }
+                else { i = Add(path, p, s); try { new FileStream(Long(path), FileMode.CreateNew).Dispose(); } catch { Remove(i); throw; } pending = i; pendingSize = size; pendingTime = ParseTime(time); }
                 return new[] { s.Id, p == null ? All : p.Id, i.Id };
             }
         }
@@ -234,24 +242,30 @@ namespace F6Files
         void ReceiveFile()
         {
             Item i = pending; if (i == null) { Drain(); throw new Stop(NoInfo); }
-            bool good = false; Exception bad = null; long got = 0; Busy = true;
+            bool good = false; Exception bad = null; long got = 0; Busy = true; FileStream f = null;
             try
             {
-                using (FileStream f = new FileStream(i.Path, FileMode.Open, FileAccess.Write, FileShare.None, 1 << 20))
+                try { f = OpenNew(i.Path); if (pendingSize != All) f.SetLength(pendingSize); f.Position = 0; } catch (IOException e) { bad = e; } catch (UnauthorizedAccessException e) { bad = e; }
+                using (f)
                 {
-                    if (pendingSize != All) f.SetLength(pendingSize); f.Position = 0;
-                    // after a disk error the rest is still read, otherwise the PC and we are out of step
+                    // after an error, also one while opening, the rest is still read, otherwise the PC and we are out of step
                     good = Receive((b, o, n) => { got += n; if (bad == null) try { f.Write(b, o, n); } catch (IOException e) { bad = e; } }) && bad == null && (pendingSize == All || got == pendingSize);
                     if (good) f.SetLength(got);
                 }
-                if (good && pendingTime != DateTime.MinValue) try { File.SetLastWriteTime(i.Path, pendingTime); } catch (IOException) { }
+                if (good && pendingTime != DateTime.MinValue) try { File.SetLastWriteTime(Long(i.Path), pendingTime); } catch (IOException) { }
             }
             finally { if (good) pending = null; else lock (gate) DropPending(); }
             if (bad != null) throw bad; if (!good) throw new Stop(Incomplete); Received(i.Path);
         }
 
+        // a virus scanner or the search index may hold a new file for a moment
+        static FileStream OpenNew(string path)
+        {
+            for (int k = 0; ; k++) try { return new FileStream(Long(path), FileMode.Open, FileAccess.Write, FileShare.None, 1 << 20); } catch (IOException e) { if ((e.HResult & 0xffff) != 32 || k == 30) throw; Thread.Sleep(100); }
+        }
+
         // a file that was announced but never arrived completely
-        void DropPending() { if (pending == null) return; Item i = pending; pending = null; Remove(i); try { File.Delete(i.Path); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        void DropPending() { if (pending == null) return; Item i = pending; pending = null; Remove(i); try { File.Delete(Long(i.Path)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
         // ---------------------------------------------------------------- objects
         Store GetStore(uint id) { Store s = allowed ? stores.Find(x => x.Id == id) : null; if (s == null) throw new Stop(BadStorage); return s; }
@@ -284,7 +298,7 @@ namespace F6Files
             List<Item> l = new List<Item>(); string dir = p != null ? p.Path : s.Folder;
             if (dir == null) { foreach (string r in s.Roots) if (Directory.Exists(r)) l.Add(Add(r, null, s)); return l; }
             Watch(dir, p, s);
-            try { foreach (FileSystemInfo f in new DirectoryInfo(dir).EnumerateFileSystemInfos()) if (Shown(f)) l.Add(Add(f.FullName, p, s)); }
+            try { foreach (FileSystemInfo f in new DirectoryInfo(Long(dir)).EnumerateFileSystemInfos()) if (Shown(f)) l.Add(Add(Path.Combine(dir, f.Name), p, s)); }
             catch (UnauthorizedAccessException) { }                               // folders the user may not open look empty
             return l;
         }
@@ -292,9 +306,9 @@ namespace F6Files
         List<Item> List(uint store, uint parent, uint format)
         {
             List<Item> l = new List<Item>(); if (!allowed) return l;
-            if (parent != 0 && parent != All) { Item p = Get(parent); if (!Directory.Exists(p.Path)) throw new Stop(BadParent); l = Children(p, p.Store); }
+            if (parent != 0 && parent != All) { Item p = Get(parent); if (!IsDir(p.Path)) throw new Stop(BadParent); l = Children(p, p.Store); }
             else foreach (Store s in store == All ? stores : new List<Store> { GetStore(store) }) l.AddRange(Children(null, s));
-            if (format != 0 && format != All) l.RemoveAll(i => Format(i.Path, Directory.Exists(i.Path)) != format);
+            if (format != 0 && format != All) l.RemoveAll(i => Format(i.Path, IsDir(i.Path)) != format);
             return l;
         }
 
@@ -306,7 +320,7 @@ namespace F6Files
         void Delete(Item i)
         {
             if (i.Root) throw new Stop(Protected);
-            if (Directory.Exists(i.Path)) Directory.Delete(i.Path, true); else File.Delete(i.Path); Remove(i);
+            if (IsDir(i.Path)) Directory.Delete(Long(i.Path), true); else File.Delete(Long(i.Path)); Remove(i);
         }
         void Rename(Item i, string name)
         {
@@ -315,11 +329,11 @@ namespace F6Files
         void Move(Item i, uint store, uint parent)
         {
             if (i.Root) throw new Stop(Protected); Store s = GetStore(store); Item p = parent == 0 || parent == All ? null : Get(parent); string dir = p != null ? p.Path : s.Folder;
-            if (dir == null || !Directory.Exists(dir)) throw new Stop(BadParent); Relocate(i, Path.Combine(dir, Path.GetFileName(i.Path)), p == null ? 0 : p.Id, s);
+            if (dir == null || !IsDir(dir)) throw new Stop(BadParent); Relocate(i, Path.Combine(dir, Path.GetFileName(i.Path)), p == null ? 0 : p.Id, s);
         }
         void Relocate(Item i, string to, uint parent, Store s)
         {
-            if (Directory.Exists(i.Path)) Directory.Move(i.Path, to); else File.Move(i.Path, to);
+            if (IsDir(i.Path)) Directory.Move(Long(i.Path), Long(to)); else File.Move(Long(i.Path), Long(to));
             lock (gate) { uint id = i.Id; Remove(i); Item n = new Item { Id = id, Parent = parent, Path = to, Store = s }; items[id] = n; byPath[s.Id + "|" + to] = n; }
         }
 
@@ -329,19 +343,24 @@ namespace F6Files
             string k = s.Id + "|" + dir; lock (gate) if (watch.ContainsKey(k) || watch.Count >= 100) return;
             try
             {
-                FileSystemWatcher f = new FileSystemWatcher(dir) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Size };
-                f.Created += (o, e) => { lock (gate) { if (byPath.ContainsKey(s.Id + "|" + e.FullPath)) return; FileSystemInfo x = Directory.Exists(e.FullPath) ? (FileSystemInfo)new DirectoryInfo(e.FullPath) : new FileInfo(e.FullPath); try { if (x.Exists && Shown(x)) Event(0x4002, Add(e.FullPath, p, s).Id); } catch (IOException) { } } };
-                f.Deleted += (o, e) => Gone(s, e.FullPath);
-                f.Renamed += (o, e) => { lock (gate) { if (byPath.ContainsKey(s.Id + "|" + e.FullPath)) return; Gone(s, e.OldFullPath); Event(0x4002, Add(e.FullPath, p, s).Id); } };
-                f.Changed += (o, e) => { lock (gate) { Item i; if (byPath.TryGetValue(s.Id + "|" + e.FullPath, out i) && i != pending && File.Exists(i.Path)) Event(0x4007, i.Id); } };
+                FileSystemWatcher f = new FileSystemWatcher(Long(dir)) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.Size };
+                f.Created += (o, e) => News(dir, e.Name, n => { if (byPath.ContainsKey(s.Id + "|" + n)) return; FileSystemInfo x = IsDir(n) ? (FileSystemInfo)new DirectoryInfo(Long(n)) : new FileInfo(Long(n)); if (x.Exists && Shown(x)) Event(0x4002, Add(n, p, s).Id); });
+                f.Deleted += (o, e) => News(dir, e.Name, n => Gone(s, n));
+                f.Renamed += (o, e) => News(dir, e.Name, n => { if (byPath.ContainsKey(s.Id + "|" + n)) return; if (e.OldName != null) Gone(s, Path.Combine(dir, e.OldName)); Event(0x4002, Add(n, p, s).Id); });
+                f.Changed += (o, e) => News(dir, e.Name, n => { Item i; if (byPath.TryGetValue(s.Id + "|" + n, out i) && i != pending && IsFile(i.Path)) Event(0x4007, i.Id); });
                 f.EnableRaisingEvents = true; lock (gate) watch[k] = f;
             }
             catch (ArgumentException) { } catch (IOException) { }                  // folders that may not be watched
         }
+        // on a thread of .NET: an error that nobody catches there would end the whole program
+        void News(string dir, string name, Action<string> what)
+        {
+            if (name == null) return; lock (gate) try { what(Path.Combine(dir, name)); } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { } catch (NotSupportedException) { }
+        }
         // Never stop one here directly: .NET holds a lock of its own while it tells us news, and wants the same lock for stopping. With ours in the hand both wait for ever.
         // With its lock, because it switches itself off when its folder vanishes: both at the same moment end in an exception inside .NET
         static void StopWatch(FileSystemWatcher f) { ThreadPool.QueueUserWorkItem(o => { lock (f) f.Dispose(); }); }
-        void Gone(Store s, string path) { lock (gate) { Item i; if (!byPath.TryGetValue(s.Id + "|" + path, out i) || File.Exists(path) || Directory.Exists(path)) return; Remove(i); Event(0x4003, i.Id); } }
+        void Gone(Store s, string path) { lock (gate) { Item i; if (!byPath.TryGetValue(s.Id + "|" + path, out i) || IsFile(path) || IsDir(path)) return; Remove(i); Event(0x4003, i.Id); } }
         void Event(int code, uint p) { link.SendEvent(new W().U32(16).U16(4).U16(code).U32(All).U32(p).Done()); }
 
         // ---------------------------------------------------------------- data sets
@@ -378,7 +397,7 @@ namespace F6Files
         }
         static FileSystemInfo Info(Item i)
         {
-            FileSystemInfo f = Directory.Exists(i.Path) ? (FileSystemInfo)new DirectoryInfo(i.Path) : new FileInfo(i.Path); if (!f.Exists) throw new Stop(BadHandle); return f;
+            FileSystemInfo f = IsDir(i.Path) ? (FileSystemInfo)new DirectoryInfo(Long(i.Path)) : new FileInfo(Long(i.Path)); if (!f.Exists) throw new Stop(BadHandle); return f;
         }
         static ulong Size(FileSystemInfo f) { FileInfo x = f as FileInfo; return x == null ? 0 : (ulong)x.Length; }
 
