@@ -2,6 +2,9 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.22
+- **Automatic brightness is switched on by the installation and the update.** Windows itself leaves it off, so the light sensor did nothing after an update until somebody switched it on in Settings > System > Display > Brightness. It is switched on once; if you switch it off, later updates leave it off.
+
 ## 2027.1.21
 - **The update no longer stops with "Inf2Cat failed: f6sns".** That happened with 2027.1.20 when the backup had another Android than the one this was made with: a file of the light sensor came out empty then. The phone itself was not changed by it. Just update again.
 - **The light sensor no longer needs anything from Android's program for it.** How strongly the sensor sees the picture around it was measured on a phone instead. Your phone's own factory calibration is still used. If a backup does not have it, the usual values of this model are taken, so automatic brightness works with every backup. Driver `f6sns` 1.0.0.17.

@@ -32,6 +32,12 @@ Set-Power 48672f38-7a9a-4bb2-8bf8-3d85be19de4e 2bfc24f9-5ea2-4801-8213-3dbae01aa
 
 # 2. The big cores may go down to their lowest speed. Windows' own value (45 %) keeps cores and memory fast even when nothing happens
 Set-Power 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964d 5 'big cores may rest (percent)'
+# Automatic brightness, now that the phone has its light sensor. Windows leaves it off in every power plan. Switched on ONCE: whoever switches it off later keeps it off
+$auto = '7516b95f-f776-4464-8c53-06167f40cc99', 'fbd9aa66-9553-4097-ba44-ed6e9d65eab8'; $key = 'HKLM:\SOFTWARE\F6WoA'
+if (-not $Check -and (Get-ItemProperty $key -Name AutoBrightness -ErrorAction SilentlyContinue).AutoBrightness -ne 1) {
+    Set-Power $auto[0] $auto[1] 1 'automatic brightness switched on'
+    if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }; Set-ItemProperty $key AutoBrightness 1 -Type DWord
+}
 if ($script:power) { powercfg.exe /setactive SCHEME_CURRENT }
 
 # 3. The touch keyboard comes up when a text field is tapped, also on the desktop and with a keyboard attached. For everybody signed in now and for every account made later
