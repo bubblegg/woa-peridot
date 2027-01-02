@@ -9,7 +9,11 @@ import glob, hashlib, json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE); LIST = os.path.join(HERE, 'packages.json')
 # where a package's sources are, if not only in drivers\<name>
 FOLDER = {'f6gfxs': 'f6gfx'}
-MORE = {'f6gfxs': ['build/layer.ps1', 'build/layer_x86.ps1', 'build/qcdxbase.py'], 'f6vid': ['build/encoders.ps1'], 'f6pep': ['build/make_ccgp.py']}
+# files and folders elsewhere that a package is built from as well
+MORE = {'f6gfxs': ['build/layer.ps1', 'build/layer_x86.ps1', 'build/qcdxbase.py', 'drivers/f6vid/dx', 'drivers/f6vid/user', 'drivers/f6vid/f6vid_api.h'], 'f6vid': ['build/encoders.ps1'], 'f6pep': ['build/make_ccgp.py'],
+        'f6btn': ['drivers/common'], 'f6pmgl': ['drivers/common']}
+# what lies in a package's folder but goes into another package
+LESS = {'f6vid': ['drivers/f6vid/dx']}
 
 
 def digest(paths):
@@ -23,9 +27,16 @@ def below(folder):
     return [os.path.join(d, f) for d, _, fs in os.walk(folder) if '__pycache__' not in d for f in fs if f != 'batt_key.h']
 
 
+def files(n):
+    at = lambda m: os.path.join(REPO, *m.split('/')); less = tuple(at(m) + os.sep for m in LESS.get(n, [])); fs = [f for f in below(os.path.join(REPO, 'drivers', FOLDER.get(n, n))) if not f.startswith(less)]
+    for m in map(at, MORE.get(n, [])):
+        if not os.path.exists(m): raise SystemExit('sources.py names a file that does not exist: ' + m)
+        fs += below(m) if os.path.isdir(m) else [m]
+    return fs + glob.glob(os.path.join(REPO, 'vendor', 'patches', n + '.inf.f3d'))
+
+
 def package(n):
-    fs = below(os.path.join(REPO, 'drivers', FOLDER.get(n, n))) + [os.path.join(REPO, *m.split('/')) for m in MORE.get(n, [])] + glob.glob(os.path.join(REPO, 'vendor', 'patches', n + '.inf.f3d'))
-    return digest(fs)
+    return digest(files(n))
 
 
 def boot():

@@ -70,11 +70,11 @@ struct Hevc {
                     if (p.num_short_term_ref_pic_sets && r.u1()) { r.ue(); r.u1(); r.ue(); for (int j = 0; j <= p.ucNumDeltaPocsOfRefRpsIdx; j++) if (!r.u1()) r.u1(); }
                     else { uint32_t a = r.ue(), b = r.ue(); if (a + b > 16) return "reference set"; for (uint32_t i = 0; i < a + b; i++) { r.ue(); r.u1(); } }
                 } else if (p.num_short_term_ref_pic_sets > 1) r.u(log2up(p.num_short_term_ref_pic_sets));
-                w.u1(0); w.ue((uint32_t)rf.before.size()); w.ue((uint32_t)rf.after.size()); int last = p.CurrPicOrderCntVal; for (auto &e : rf.before) { w.ue(last - e.poc - 1); w.u1(e.used); last = e.poc; } last = p.CurrPicOrderCntVal; for (auto &e : rf.after) { w.ue(e.poc - last - 1); w.u1(e.used); last = e.poc; }
+                w.u1(0); w.ue((uint32_t)rf.before.size()); w.ue((uint32_t)rf.after.size()); uint32_t last = p.CurrPicOrderCntVal; for (auto &e : rf.before) { w.ue(last - (uint32_t)e.poc - 1); w.u1(e.used); last = e.poc; } last = p.CurrPicOrderCntVal; for (auto &e : rf.after) { w.ue((uint32_t)e.poc - last - 1); w.u1(e.used); last = e.poc; }
                 if (p.long_term_ref_pics_present_flag) {
                     uint32_t a = p.num_long_term_ref_pics_sps ? r.ue() : 0, b = r.ue(); if (a + b > 32) return "long references"; for (uint32_t i = 0; i < a + b; i++) { if (i < a) { if (p.num_long_term_ref_pics_sps > 1) r.u(log2up(p.num_long_term_ref_pics_sps)); } else { r.u(lb); r.u1(); } if (r.u1()) r.ue(); }
                     w.ue((uint32_t)rf.lt.size()); int sum = 0; const int M = 1 << lb;
-                    for (auto &e : rf.lt) { w.u(lb, (uint32_t)e.poc & (M - 1)); w.u1(e.used); const int cyc = ((p.CurrPicOrderCntVal & ~(M - 1)) - (e.poc & ~(M - 1))) / M; if (cyc >= sum) { w.u1(1); w.ue(cyc - sum); sum = cyc; } else w.u1(0); }
+                    for (auto &e : rf.lt) { w.u(lb, (uint32_t)e.poc & (M - 1)); w.u1(e.used); const int cyc = (int)(((int64_t)(p.CurrPicOrderCntVal & ~(M - 1)) - (e.poc & ~(M - 1))) / M); if (cyc >= sum) { w.u1(1); w.ue(cyc - sum); sum = cyc; } else w.u1(0); }
                 }
                 if (p.sps_temporal_mvp_enabled_flag) mvp = copy(1);
             }
@@ -99,6 +99,9 @@ struct Hevc {
 
     const char *picture(Bytes &o, const Bytes &pic, const Bytes &mat, const Bytes &sl, size_t step, const Bytes &bits, bool *key) {
         if (pic.size() < sizeof(P)) return "no settings"; P p; memcpy(&p, pic.data(), sizeof p); const DXVA_Qmatrix_HEVC *q = mat.size() >= sizeof *q ? (const DXVA_Qmatrix_HEVC *)mat.data() : nullptr; if (p.chroma_format_idc != 1) return "colour format";
+        // sizes outside the standard (7.4.3.2: blocks of 8 to 64) would make shifts too wide, and log2up would never come to an end
+        if (!p.PicWidthInMinCbsY || !p.PicHeightInMinCbsY || p.log2_min_luma_coding_block_size_minus3 > 3 || p.log2_diff_max_min_luma_coding_block_size > 3 - p.log2_min_luma_coding_block_size_minus3
+            || ((uint32_t)p.PicWidthInMinCbsY << (3 + p.log2_min_luma_coding_block_size_minus3)) > 16384 || ((uint32_t)p.PicHeightInMinCbsY << (3 + p.log2_min_luma_coding_block_size_minus3)) > 16384) return "strange size";
         *key = false; Refs rf; if (!refs(p, rf)) return "too many references"; Bytes s; std::map<uint32_t, bool> seen;
         for (size_t i = 0; i + step <= sl.size(); i += step) {
             DXVA_Slice_HEVC_Short h; memcpy(&h, sl.data() + i, sizeof h); if (h.BSNALunitDataLocation >= bits.size() || h.SliceBytesInBuffer > bits.size() - h.BSNALunitDataLocation) return "slice outside the data"; if (h.wBadSliceChopping) return "slice in pieces";
