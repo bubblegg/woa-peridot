@@ -43,13 +43,18 @@ struct Device {
     PFND3DWDDM2_0DDI_QUERYVIDEOCAPABILITIES caps;
     SIZE_T view;                    // size of the driver's part of a decoder view
     // textures the unit's pictures go into and the views on them: whoever uses one gets the picture finished first
-    struct Tex { UINT slices; bool shared, shown; }; struct Part { void *res; UINT first, count; };
+    struct Tex { UINT slices; bool shared, shown; UINT w, h; bool ten; }; struct Part { void *res; UINT first, count; };
     SRWLOCK guard = SRWLOCK_INIT; std::unordered_map<void *, Tex> tex; std::unordered_map<void *, Part> parts; std::atomic<int> texs{0};
-    Part bound[6][128] = {}; int bounds = 0;    // shader inputs that show such textures
+    // Windows may destroy textures in any thread, also while this one puts a picture into it. Everything that touches pictures on their way (the decoders' lists, bound) holds this lock; order: use, then guard
+    struct Use { CRITICAL_SECTION c; Use() { InitializeCriticalSection(&c); } ~Use() { DeleteCriticalSection(&c); } } use;
+    Part bound[6][128] = {}; std::atomic<int> bounds{0};    // shader inputs that show such textures
     D3D11_1DDI_DEVICEFUNCS *table;              // the functions as Windows calls them; a driver may change them at any time from inside a call
     bool hot = false, draws = false;            // hot: a picture on its way belongs to a shader input, so the next drawing has to look. draws: the drawing functions are ours (only from the first such case on)
-    std::vector<struct Decoder *> decs;         // decoders that have delivered at least once; only used by the thread that has the device
+    std::vector<struct Decoder *> decs; std::atomic<int> active{0};   // decoders that have begun at least one picture, and how many
     void *x[21] = {};               // the real display functions
+    D3D10DDI_HRTCORELAYER rt; PFND3D10DDI_SETERROR_CB error = nullptr;
+};
+struct Hold { Device *g; Hold(Device *d) : g(d) { EnterCriticalSection(&g->use.c); } ~Hold() { LeaveCriticalSection(&g->use.c); } Hold(const Hold &) = delete;
 };
 static HMODULE Real; static PFND3D10DDI_OPENADAPTER RealOpen; static D3D10_2DDI_ADAPTERFUNCS RealAdapter; static SRWLOCK Lock = SRWLOCK_INIT;
 static std::atomic<Device *> Devices[64]; static std::atomic<int> Top;
@@ -71,10 +76,13 @@ static SIZE_T APIENTRY CalcResource(D3D10DDI_HDEVICE h, const D3D11DDIARG_CREATE
 static void APIENTRY CreateResource(D3D10DDI_HDEVICE h, const D3D11DDIARG_CREATERESOURCE *a, D3D10DDI_HRESOURCE r, D3D10DDI_HRTRESOURCE rt) {
     if (a->DecoderBufferType != D3D11_1DDI_VIDEO_DECODER_BUFFER_UNKNOWN && a->ResourceDimension == D3D10DDIRESOURCE_BUFFER) {
         Data *d = (Data *)r.pDrvPrivate; d->mark = &Mark; d->size = a->pMipInfoList ? a->pMipInfoList[0].TexelWidth : 0; d->p = (uint8_t *)VirtualAlloc(nullptr, d->size ? d->size : 1, MEM_COMMIT, PAGE_READWRITE);
+        if (!d->p) { d->size = 0; if (Device *g = of(h); g->error) g->error(g->rt, E_OUTOFMEMORY); }
         say("buffer type %d size %u usage %u bind %X map %X", a->DecoderBufferType, d->size, a->Usage, a->BindFlags, a->MapFlags); return;
     }
     if (a->BindFlags & D3D11_DDI_BIND_DECODER && a->pMipInfoList) say("picture memory %ux%u format %d array %u bind %X misc %X", a->pMipInfoList[0].TexelWidth, a->pMipInfoList[0].TexelHeight, a->Format, a->ArraySize, a->BindFlags, a->MiscFlags);
-    Device *g = of(h); if (a->BindFlags & D3D11_DDI_BIND_DECODER && a->ResourceDimension != D3D10DDIRESOURCE_BUFFER) { AcquireSRWLockExclusive(&g->guard); g->tex[r.pDrvPrivate] = { max(1u, a->ArraySize), (a->MiscFlags & 0xFFF2) != 0, false }; g->texs = (int)g->tex.size(); ReleaseSRWLockExclusive(&g->guard); }
+    Device *g = of(h); if (a->BindFlags & D3D11_DDI_BIND_DECODER && a->ResourceDimension != D3D10DDIRESOURCE_BUFFER) {
+        const UINT w = a->pMipInfoList ? a->pMipInfoList[0].TexelWidth : 0, high = a->pMipInfoList ? a->pMipInfoList[0].TexelHeight : 0; const bool ten = a->Format == DXGI_FORMAT_P010 || a->Format == DXGI_FORMAT_P016;
+        AcquireSRWLockExclusive(&g->guard); try { g->tex[r.pDrvPrivate] = { max(1u, a->ArraySize), (a->MiscFlags & 0xFFF2) != 0, false, w, high, ten }; } catch (...) {} g->texs = (int)g->tex.size(); ReleaseSRWLockExclusive(&g->guard); }
     g->f.pfnCreateResource(h, a, r, rt);
 }
 static void APIENTRY DestroyResource(D3D10DDI_HDEVICE h, D3D10DDI_HRESOURCE r) { if (Data *d = mine(r)) { if (d->p) VirtualFree(d->p, 0, MEM_RELEASE); d->p = nullptr; d->mark = nullptr; return; } Device *g = of(h); if (g->texs) forget(g, r.pDrvPrivate); g->f.pfnDestroyResource(h, r); }
@@ -99,13 +107,13 @@ static bool fits(const D3D11_1DDI_VIDEO_DECODER_DESC *d) {
     auto k = kind_of(d->Guid); const UINT w = d->SampleWidth, h = d->SampleHeight;
     return Unit && k && takes(k, d->OutputFormat) && w && h && max(w, h) <= 8192 && min(w, h) <= 4320 && (uint64_t)w * h <= 8192ull * 4320;
 }
-struct View { D3D10DDI_HRESOURCE res; UINT sub; };
+struct View { D3D10DDI_HRESOURCE res; UINT sub; UINT w, h; bool known, ten; };     // known: made by this device. Otherwise (opened from another one) nobody tells when it is used
 static_assert(offsetof(D3DWDDM2_4DDI_VIDEODEVICEFUNCS, pfnVideoDecoderSubmitBuffers2) == offsetof(D3DWDDM2_0DDI_VIDEODEVICEFUNCS, pfnVideoDecoderSubmitBuffers1) && offsetof(D3DWDDM2_4DDI_VIDEODEVICEFUNCS, pfnQueryVideoCapabilities) == offsetof(D3DWDDM2_0DDI_VIDEODEVICEFUNCS, pfnQueryVideoCapabilities)
     && offsetof(D3DWDDM2_4DDI_VIDEODEVICEFUNCS, pfnVideoDecoderGetHandle) == offsetof(D3D11_1DDI_VIDEODEVICEFUNCS, pfnVideoDecoderGetHandle) && offsetof(D3DWDDM2_6DDI_DEVICEFUNCS, pfnDestroyDevice) == offsetof(D3D11_1DDI_DEVICEFUNCS, pfnDestroyDevice), "tables differ");
 struct Decoder {
     decltype(&KINDS[0]) k; UINT w, h; bool ten; Vdec v; bool running = false, broken = false, waiting = true; uint32_t n = 0, shown = 0, twice = 0; View out = {}; Bytes pic, mat, slices, bits, packet, more; size_t step = 0; Avc avc; Hevc hevc; Vp9 vp9; Av1 av1;
     double busy = 0, copy = 0, build = 0, move = 0;
-    struct Wait { uint32_t no; void *res; UINT sub; bool sent; }; std::deque<Wait> wait; // pictures on their way, in the order they were handed in. Only the last one can be unsent: AV1 holds it back
+    struct Wait { uint32_t no; void *res; UINT sub; bool sent; UINT w, h; }; std::deque<Wait> wait; // pictures on their way, in the order they were handed in. Only the last one can be unsent: AV1 holds it back
     uint32_t count[W_N] = {}, forced = 0, kept = 0, since = 0; double time[W_N] = {}, all = 0;
 };
 struct DecoderSlot { Decoder *d; };
@@ -136,12 +144,15 @@ static HRESULT APIENTRY CreateDecoder(D3D10DDI_HDEVICE, const D3D11_1DDIARG_CREA
     if (!start(d)) { delete d; return E_FAIL; } ((DecoderSlot *)h.pDrvPrivate)->d = d; return S_OK; } catch (...) { return E_OUTOFMEMORY; }
 }
 static void APIENTRY DestroyDecoder(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h) {
-    Decoder *d = dec(h); if (!d) return; Device *g = of(hd); try { while (d->running && !d->wait.empty()) { const size_t n = d->wait.size(); finish(hd, g, d, d->wait.back().no, W_END); if (d->wait.size() >= n) break; } } catch (...) {}
-    for (size_t i = 0; i < g->decs.size(); i++) if (g->decs[i] == d) { g->decs.erase(g->decs.begin() + i); break; }
+    Decoder *d = dec(h); if (!d) return; Device *g = of(hd); Hold hold(g); try { while (d->running && !d->wait.empty()) { const size_t n = d->wait.size(); finish(hd, g, d, d->wait.back().no, W_END); if (d->wait.size() >= n) break; } } catch (...) {}
+    for (size_t i = 0; i < g->decs.size(); i++) if (g->decs[i] == d) { g->decs.erase(g->decs.begin() + i); g->active = (int)g->decs.size(); break; }
     say("decoder ends: %u in, %u out, %u twice, %u wanted early, %.2f ms each", d->n, d->shown, d->twice, d->forced, d->shown ? d->all / d->shown * 1e3 : 0); delete d; ((DecoderSlot *)h.pDrvPrivate)->d = nullptr;
 }
 static HRESULT APIENTRY Extension(D3D10DDI_HDEVICE, D3D11_1DDI_HDECODE, const D3D11_1DDIARG_VIDEODECODEREXTENSION *a) { say("extension %u", a->Function); if (a->pPrivateOutputData) memset(a->pPrivateOutputData, 0, a->PrivateOutputDataSize); return a->Function == 7 ? S_OK : E_NOTIMPL; }
-static HRESULT APIENTRY BeginFrame(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h, const D3D11_1DDIARG_VIDEODECODERBEGINFRAME *a) { Decoder *d = dec(h); d->out = *(View *)((uint8_t *)a->hOutputView.pDrvPrivate + of(hd)->view); d->pic.clear(); d->mat.clear(); d->slices.clear(); d->bits.clear(); return S_OK; }
+static HRESULT APIENTRY BeginFrame(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h, const D3D11_1DDIARG_VIDEODECODERBEGINFRAME *a) {
+    Decoder *d = dec(h); Device *g = of(hd); Hold hold(g); try { if (std::find(g->decs.begin(), g->decs.end(), d) == g->decs.end()) { g->decs.push_back(d); g->active = (int)g->decs.size(); } } catch (...) { return E_OUTOFMEMORY; }
+    d->out = *(View *)((uint8_t *)a->hOutputView.pDrvPrivate + g->view); d->pic.clear(); d->mat.clear(); d->slices.clear(); d->bits.clear(); return S_OK;
+}
 
 static HRESULT take(Decoder *d, D3D10DDI_HRESOURCE r, UINT type, UINT off, UINT size) {
     Data *b = mine(r); if (!b || !b->p || off > b->size || size > b->size - off) { say("strange buffer: type %u offset %u size %u", type, off, size); return E_INVALIDARG; } const uint8_t *p = b->p + off;
@@ -170,7 +181,7 @@ static void lost(Decoder *d) { d->running = false; d->wait.clear(); }
 static void upload(D3D10DDI_HDEVICE hd, Device *g, Decoder *d, const Decoder::Wait &w, const VdPicture &p) {
     if (p.ten != d->ten) { say("picture %u has the wrong depth", w.no); return; } if (!w.res) return; double t = now(), t0 = t;
     // the graphics driver wants the colours right below the brightness, the unit leaves a gap up to the next 32 rows
-    uint8_t *y = (uint8_t *)p.y; const UINT W = min(p.width, d->w) & ~1u, rows = min(p.height, d->h) & ~1u; if (p.uv != y + (size_t)p.pitch * rows) memmove(y + (size_t)p.pitch * rows, p.uv, (size_t)p.pitch * rows / 2); d->move += now() - t; t = now();
+    uint8_t *y = (uint8_t *)p.y; const UINT W = min(min(p.width, d->w), w.w) & ~1u, rows = min(min(p.height, d->h), w.h) & ~1u; if (!W || !rows) return; if (p.uv != y + (size_t)p.pitch * rows) memmove(y + (size_t)p.pitch * rows, p.uv, (size_t)p.pitch * rows / 2); d->move += now() - t; t = now();
     D3D10_DDI_BOX box = { 0, 0, 0, (LONG)W, (LONG)rows, 1 }; D3D10DDI_HRESOURCE r; r.pDrvPrivate = w.res; g->f.pfnResourceUpdateSubresourceUP(hd, r, w.sub, &box, y, p.pitch, p.pitch * rows * 3 / 2, 0);
     d->copy += now() - t; d->shown++; if (!w.no) say("first picture: %ux%u pitch %u into part %u", p.width, p.height, p.pitch, w.sub);
     d->since++; if (Log && (d->shown == 8 || d->shown % 60 == 0)) {
@@ -203,34 +214,35 @@ static void finish(D3D10DDI_HDEVICE hd, Device *g, Decoder *d, uint32_t no, Who 
     d->count[who]++; const double dt = now() - t1; d->time[who] += dt; d->all += dt;
 }
 static void need(D3D10DDI_HDEVICE h, Device *g, void *res, UINT first, UINT count, Who who) {
-    if (g->decs.empty()) return; UINT slices = 1; if (res) { AcquireSRWLockShared(&g->guard); auto i = g->tex.find(res); const bool there = i != g->tex.end(); if (there) slices = i->second.slices; ReleaseSRWLockShared(&g->guard); if (!there) return; first %= slices; }
+    if (!g->active) return; Hold hold(g); UINT slices = 1; if (res) { AcquireSRWLockShared(&g->guard); auto i = g->tex.find(res); const bool there = i != g->tex.end(); if (there) slices = i->second.slices; ReleaseSRWLockShared(&g->guard); if (!there) return; first %= slices; }
     for (Decoder *d : g->decs) { bool any = false; uint32_t no = 0; for (auto &w : d->wait) if (!res || w.res == res && w.sub >= first && w.sub - first < count) { any = true; no = w.no; } if (any) try { finish(h, g, d, no, who); } catch (...) { say("no memory"); lost(d); } }
 }
 // what is finished anyway goes into its texture, without waiting
-static void sweep(D3D10DDI_HDEVICE h, Device *g) { for (Decoder *d : g->decs) while (!d->wait.empty() && d->running && collect(h, g, d, 0) > 0); }
+static void sweep(D3D10DDI_HDEVICE h, Device *g) { Hold hold(g); for (Decoder *d : g->decs) while (!d->wait.empty() && d->running && collect(h, g, d, 0) > 0); }
 // another device may look at shared textures from now on. Those the display takes directly are handled when they are shown
 static void publish(D3D10DDI_HDEVICE h, Device *g, Who who) {
+    Hold hold(g);
     for (Decoder *d : g->decs) { bool any = false; uint32_t no = 0; for (auto &w : d->wait) if (w.res) { AcquireSRWLockShared(&g->guard); auto i = g->tex.find(w.res); if (i != g->tex.end() && i->second.shared && !i->second.shown) { any = true; no = w.no; } ReleaseSRWLockShared(&g->guard); } if (any) try { finish(h, g, d, no, who); } catch (...) { say("no memory"); lost(d); } }
 }
 static void forget(Device *g, void *res) {
-    AcquireSRWLockExclusive(&g->guard); const bool was = g->tex.erase(res); g->texs = (int)g->tex.size(); ReleaseSRWLockExclusive(&g->guard); if (!was) return;
-    for (Decoder *d : g->decs) for (auto &w : d->wait) if (w.res == res) w.res = nullptr; for (auto &s : g->bound) for (auto &b : s) if (b.res == res) { b = {}; g->bounds--; }
+    AcquireSRWLockExclusive(&g->guard); const bool was = g->tex.erase(res); g->texs = (int)g->tex.size(); ReleaseSRWLockExclusive(&g->guard); if (!was) return; Hold hold(g);
+    for (Decoder *d : g->decs) { if (d->out.res.pDrvPrivate == res) d->out = {}; for (auto &w : d->wait) if (w.res == res) w.res = nullptr; } for (auto &s : g->bound) for (auto &b : s) if (b.res == res) { b = {}; g->bounds--; }
 }
 
 // the drawing functions
-static void cool(D3D10DDI_HDEVICE h, Device *g) { g->hot = false; for (auto &s : g->bound) for (auto &b : s) if (b.res) need(h, g, b.res, b.first, b.count, W_BOUND); }
+static void cool(D3D10DDI_HDEVICE h, Device *g) { Hold hold(g); g->hot = false; for (auto &s : g->bound) for (auto &b : s) if (b.res) need(h, g, b.res, b.first, b.count, W_BOUND); }
 template <class F> struct Fn;
 template <class... A> struct Fn<void(APIENTRY *)(D3D10DDI_HDEVICE, A...)> { template <void(APIENTRY *D3D11_1DDI_DEVICEFUNCS::*M)(D3D10DDI_HDEVICE, A...)> static void APIENTRY go(D3D10DDI_HDEVICE h, A... a) { Device *g = of(h); if (g->hot) cool(h, g); (g->f.*M)(h, a...); } };
 static void take_draws(Device *g) {
-    if (g->draws || !g->table) return; g->draws = true; auto t = g->table;
-#define DRAW(n) if (t->n) { g->f.n = t->n; t->n = Fn<decltype(t->n)>::template go<&D3D11_1DDI_DEVICEFUNCS::n>; }
+    if (!g->table) return; auto t = g->table;      // each time: the driver may have put its own back
+#define DRAW(n) { const auto ours = &Fn<decltype(t->n)>::template go<&D3D11_1DDI_DEVICEFUNCS::n>; if (t->n && t->n != ours) { g->f.n = t->n; t->n = ours; } }
     DRAW(pfnDraw) DRAW(pfnDrawIndexed) DRAW(pfnDrawInstanced) DRAW(pfnDrawIndexedInstanced) DRAW(pfnDrawAuto) DRAW(pfnDrawInstancedIndirect) DRAW(pfnDrawIndexedInstancedIndirect) DRAW(pfnDispatch) DRAW(pfnDispatchIndirect)
-    say("drawing functions taken");
+    if (!g->draws) { g->draws = true; say("drawing functions taken"); }
 }
 
 static void picture(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h) {
-    Decoder *d = dec(h); Device *g = of(hd); if (std::find(g->decs.begin(), g->decs.end(), d) == g->decs.end()) g->decs.push_back(d);
-    void *const res = d->out.res.pDrvPrivate; const UINT sub = d->out.sub; need(hd, g, res, sub, 1, W_NEW);
+    Decoder *d = dec(h); Device *g = of(hd); Hold hold(g); const View out = d->out; d->out = {}; if (!out.res.pDrvPrivate) { say("a picture ends that never began"); return; }
+    void *const res = out.res.pDrvPrivate; const UINT sub = out.sub; const bool right = !out.known || out.ten == d->ten; if (!right) say("the texture has the wrong depth"); need(hd, g, res, sub, 1, W_NEW);
     const double t0 = now(); bool key, again, held; const uint32_t no = d->n++; const char *bad; Bytes before;
     auto build = [&] { d->packet.clear(); d->more.clear(); key = again = held = false; switch (d->k->codec) {
     case VD_AVC: return d->avc.picture(d->packet, d->pic, d->mat, d->slices, d->step, d->bits, &key);
@@ -243,18 +255,19 @@ static void picture(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h) {
     } else if (!d->wait.empty() && !d->wait.back().sent && d->av1.late == Av1::NONE) d->wait.pop_back();
     if (bad) { say("picture %u: %s", no, bad); return; }
     if (!d->running) { if (!key || !start(d)) return; if ((bad = build())) { say("picture %u: %s", no, bad); return; } } // a fresh stream begins without references
-    d->wait.push_back({ no, res, sub, !held }); d->kept += held;
+    d->wait.push_back({ no, right ? res : nullptr, sub, !held, out.w, out.h }); d->kept += held;
     if (!held) { // VP9: the picture may be hidden, a second packet brings it out
         if (!hand_in(hd, g, d, d->packet, d->more.empty() ? no : ~0u)) return; if (!d->more.empty() && !hand_in(hd, g, d, d->more, no)) return; }
     d->busy += now() - t; sweep(hd, g); if (!d->running) return;
     if (g->bounds) for (auto &s : g->bound) for (auto &b : s) if (b.res == res && sub >= b.first && sub - b.first < b.count) { g->hot = true; take_draws(g); }
-    if (d->wait.size() > 4) finish(hd, g, d, d->wait[d->wait.size() - 5].no, W_FULL);
+    if (!out.known) finish(hd, g, d, no, W_OTHER); if (d->wait.size() > 4) finish(hd, g, d, d->wait[d->wait.size() - 5].no, W_FULL);
 }
-static void APIENTRY EndFrame(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h) { try { picture(hd, h); } catch (...) { say("no memory for a picture"); lost(dec(h)); } }
+static void APIENTRY EndFrame(D3D10DDI_HDEVICE hd, D3D11_1DDI_HDECODE h) { try { picture(hd, h); } catch (...) { say("no memory for a picture"); Hold hold(of(hd)); lost(dec(h)); } }
 // the driver keeps its own view in front of ours: Windows clears pictures through it
 static SIZE_T APIENTRY CalcView(D3D10DDI_HDEVICE h, const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *a) { Device *g = of(h); return (g->view = ((g->v.pfnCalcPrivateVideoDecoderOutputViewSize(h, a) + 15) & ~(SIZE_T)15)) + sizeof(View); }
 static HRESULT APIENTRY CreateView(D3D10DDI_HDEVICE h, const D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW *a, D3D11_1DDI_HVIDEODECODEROUTPUTVIEW o, D3D11_1DDI_HRTVIDEODECODEROUTPUTVIEW rt) {
-    if (a->MipSlice) return E_INVALIDARG; Device *g = of(h); HRESULT e = g->v.pfnCreateVideoDecoderOutputView(h, a, o, rt); if (FAILED(e)) { say("view: %08lX", e); return e; } View *v = (View *)((uint8_t *)o.pDrvPrivate + g->view); v->res = a->hDrvResource; v->sub = a->FirstArraySlice; return S_OK;
+    if (a->MipSlice) return E_INVALIDARG; Device *g = of(h); HRESULT e = g->v.pfnCreateVideoDecoderOutputView(h, a, o, rt); if (FAILED(e)) { say("view: %08lX", e); return e; } View *v = (View *)((uint8_t *)o.pDrvPrivate + g->view); *v = { a->hDrvResource, a->FirstArraySlice, ~0u, ~0u, false, false };
+    AcquireSRWLockShared(&g->guard); auto i = g->tex.find(a->hDrvResource.pDrvPrivate); if (i != g->tex.end()) { v->w = i->second.w; v->h = i->second.h; v->ten = i->second.ten; v->known = true; } ReleaseSRWLockShared(&g->guard); return S_OK;
 }
 static HRESULT APIENTRY Handle(D3D10DDI_HDEVICE, D3D11_1DDI_HDECODE, HANDLE *h) { *h = nullptr; return S_OK; }
 static HRESULT APIENTRY NoSmaller(D3D10DDI_HDEVICE, D3D11_1DDI_HDECODE, D3DDDI_COLOR_SPACE_TYPE, const D3D11_1DDI_VIDEO_DECODER_DESC *, D3DDDI_COLOR_SPACE_TYPE, UINT) { return E_NOTIMPL; }
@@ -279,7 +292,7 @@ static_assert(offsetof(D3D11DDIARG_CREATESHADERRESOURCEVIEW, hDrvResource) == of
 static void APIENTRY CreateShaderView(D3D10DDI_HDEVICE h, const D3D11DDIARG_CREATESHADERRESOURCEVIEW *a, D3D10DDI_HSHADERRESOURCEVIEW v, D3D10DDI_HRTSHADERRESOURCEVIEW rt) { Device *g = of(h); if (g->texs) add_part(g, v.pDrvPrivate, a->hDrvResource.pDrvPrivate, a->Tex2D.FirstArraySlice, a->Tex2D.ArraySize); g->f.pfnCreateShaderResourceView(h, a, v, rt); }
 static void APIENTRY DestroyShaderView(D3D10DDI_HDEVICE h, D3D10DDI_HSHADERRESOURCEVIEW v) { Device *g = of(h); if (!g->parts.empty()) drop_part(g, v.pDrvPrivate); g->f.pfnDestroyShaderResourceView(h, v); }
 template <int S> static void APIENTRY SetViews(D3D10DDI_HDEVICE h, UINT at, UINT n, const D3D10DDI_HSHADERRESOURCEVIEW *v) {
-    Device *g = of(h); if (g->texs.load(std::memory_order_relaxed) || g->bounds) for (UINT i = 0; i < n && at + i < 128; i++) { Device::Part p; const bool is = part_of(g, v[i].pDrvPrivate, &p); auto &b = g->bound[S][at + i]; if (b.res) g->bounds--; if (is) { b = p; g->bounds++; need(h, g, p.res, p.first, p.count, W_SHADER); } else b = {}; }
+    Device *g = of(h); if (g->texs.load(std::memory_order_relaxed) || g->bounds.load(std::memory_order_relaxed)) { Hold hold(g); for (UINT i = 0; i < n && at + i < 128; i++) { Device::Part p; const bool is = part_of(g, v[i].pDrvPrivate, &p); auto &b = g->bound[S][at + i]; if (b.res) g->bounds--; if (is) { b = p; g->bounds++; need(h, g, p.res, p.first, p.count, W_SHADER); } else b = {}; } }
     (S == 0 ? g->f.pfnPsSetShaderResources : S == 1 ? g->f.pfnVsSetShaderResources : S == 2 ? g->f.pfnGsSetShaderResources : S == 3 ? g->f.pfnHsSetShaderResources : S == 4 ? g->f.pfnDsSetShaderResources : g->f.pfnCsSetShaderResources)(h, at, n, v);
 }
 static void APIENTRY CopyRegion(D3D10DDI_HDEVICE h, D3D10DDI_HRESOURCE d, UINT ds, UINT x, UINT y, UINT z, D3D10DDI_HRESOURCE s, UINT ss, const D3D10_DDI_BOX *b, UINT fl) { Device *g = of(h); need(h, g, s.pDrvPrivate, ss, 1, W_COPY); need(h, g, d.pDrvPrivate, 0, ~0u, W_COPY); g->f.pfnResourceCopyRegion(h, d, ds, x, y, z, s, ss, b, fl); }
@@ -290,13 +303,13 @@ static void APIENTRY Update(D3D10DDI_HDEVICE h, D3D10DDI_HRESOURCE r, UINT s, co
 static void APIENTRY ClearAny(D3D10DDI_HDEVICE h, D3D11DDI_HANDLETYPE k, void *v, const FLOAT c[4], const D3D10_DDI_RECT *r, UINT n) { Device *g = of(h); if ((int)k == D3D11_1DDI_HT_VIDEODECODEROUTPUTVIEW) need(h, g, nullptr, 0, 0, W_CLEAR); g->f.pfnClearView(h, k, v, c, r, n); }
 static void APIENTRY RunList(D3D10DDI_HDEVICE h, D3D11DDI_HCOMMANDLIST l) { Device *g = of(h); need(h, g, nullptr, 0, 0, W_LIST); g->f.pfnCommandListExecute(h, l); }
 static void APIENTRY Relocate(D3D10DDI_HDEVICE h, D3D11_1DDI_DEVICEFUNCS *t) { Device *g = of(h); g->table = t; g->f.pfnRelocateDeviceFuncs(h, t); }
-static void APIENTRY QueryEnd(D3D10DDI_HDEVICE h, D3D10DDI_HQUERY q) { Device *g = of(h); if (!g->decs.empty()) publish(h, g, W_QUERY); g->f.pfnQueryEnd(h, q); }
-static BOOL APIENTRY Flush1(D3D10DDI_HDEVICE h, UINT fl) { Device *g = of(h); if (!g->decs.empty()) { sweep(h, g); publish(h, g, W_FLUSH); } return g->f.pfnFlush(h, fl); }
-static BOOL APIENTRY Flush2(D3D10DDI_HDEVICE h, UINT k, UINT fl) { Device *g = of(h); if (!g->decs.empty()) { sweep(h, g); publish(h, g, W_FLUSH); } return ((PFND3DWDDM2_0DDI_FLUSH)g->f.pfnFlush)(h, k, fl); }
+static void APIENTRY QueryEnd(D3D10DDI_HDEVICE h, D3D10DDI_HQUERY q) { Device *g = of(h); if (g->active) publish(h, g, W_QUERY); g->f.pfnQueryEnd(h, q); }
+static BOOL APIENTRY Flush1(D3D10DDI_HDEVICE h, UINT fl) { Device *g = of(h); if (g->active) { sweep(h, g); publish(h, g, W_FLUSH); } return g->f.pfnFlush(h, fl); }
+static BOOL APIENTRY Flush2(D3D10DDI_HDEVICE h, UINT k, UINT fl) { Device *g = of(h); if (g->active) { sweep(h, g); publish(h, g, W_FLUSH); } return ((PFND3DWDDM2_0DDI_FLUSH)g->f.pfnFlush)(h, k, fl); }
 static HRESULT APIENTRY CreateScalerView(D3D10DDI_HDEVICE h, const D3D11_1DDIARG_CREATEVIDEOPROCESSORINPUTVIEW *a, D3D11_1DDI_HVIDEOPROCESSORINPUTVIEW v, D3D11_1DDI_HRTVIDEOPROCESSORINPUTVIEW rt) { Device *g = of(h); if (g->texs) add_part(g, v.pDrvPrivate, a->hDrvResource.pDrvPrivate, a->FirstArraySlice, max(1u, a->ArraySize)); return g->v.pfnCreateVideoProcessorInputView(h, a, v, rt); }
 static void APIENTRY DestroyScalerView(D3D10DDI_HDEVICE h, D3D11_1DDI_HVIDEOPROCESSORINPUTVIEW v) { Device *g = of(h); if (!g->parts.empty()) drop_part(g, v.pDrvPrivate); g->v.pfnDestroyVideoProcessorInputView(h, v); }
 static HRESULT APIENTRY Scale(D3D10DDI_HDEVICE h, D3D11_1DDI_HVIDEOPROCESSOR p, D3D11_1DDI_HVIDEOPROCESSOROUTPUTVIEW o, UINT frame, UINT n, const D3D11_1DDI_VIDEO_PROCESSOR_STREAM *s) {
-    Device *g = of(h); if (!g->decs.empty()) for (UINT i = 0; i < n; i++) if (s[i].Enable) { auto one = [&](D3D11_1DDI_HVIDEOPROCESSORINPUTVIEW v) { Device::Part q; if (part_of(g, v.pDrvPrivate, &q)) need(h, g, q.res, q.first, q.count, W_SCALER); };
+    Device *g = of(h); if (g->active) for (UINT i = 0; i < n; i++) if (s[i].Enable) { auto one = [&](D3D11_1DDI_HVIDEOPROCESSORINPUTVIEW v) { Device::Part q; if (part_of(g, v.pDrvPrivate, &q)) need(h, g, q.res, q.first, q.count, W_SCALER); };
         one(s[i].hInputSurface); one(s[i].hInputSurfaceRight); for (UINT k = 0; k < s[i].PastFrames; k++) { if (s[i].pPastSurfaces) one(s[i].pPastSurfaces[k]); if (s[i].pPastSurfacesRight) one(s[i].pPastSurfacesRight[k]); } for (UINT k = 0; k < s[i].FutureFrames; k++) { if (s[i].pFutureSurfaces) one(s[i].pFutureSurfaces[k]); if (s[i].pFutureSurfacesRight) one(s[i].pFutureSurfacesRight[k]); } }
     return g->v.pfnVideoProcessorBlt(h, p, o, frame, n, s);
 }
@@ -305,7 +318,7 @@ static void *RealX[21];
 static void show(D3D10DDI_HDEVICE h, Device *g, UINT_PTR res, UINT sub, Who who) { if (!g->texs || !res) return; bool is = false; AcquireSRWLockExclusive(&g->guard); auto i = g->tex.find((void *)res); if (i != g->tex.end()) { is = true; if (!i->second.shown) say("the display takes the texture itself (%s)", WHO[who]); i->second.shown = true; } ReleaseSRWLockExclusive(&g->guard); if (is) need(h, g, (void *)res, sub, 1, who); }
 template <int I> static HRESULT APIENTRY Display(void *a) {
     D3D10DDI_HDEVICE h; h.pDrvPrivate = (void *)*(UINT_PTR *)a; Device *g = of(h); auto f = (HRESULT(APIENTRY *)(void *))(g && g->x[I] ? g->x[I] : RealX[I]);
-    if (g && !g->decs.empty()) {
+    if (g && g->active) {
         if (I == 0) { auto p = (DXGI_DDI_ARG_PRESENT *)a; show(h, g, (UINT_PTR)p->hSurfaceToPresent, p->SrcSubResourceIndex, W_PRESENT); }
         if (I == 5) { auto p = (DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *)a; for (UINT i = 0; i < p->Resources; i++) if (p->pResources[i]) need(h, g, (void *)p->pResources[i], 0, ~0u, W_ROTATE); }
         if (I == 6) { auto p = (DXGI_DDI_ARG_BLT *)a; need(h, g, (void *)p->hSrcResource, p->SrcSubresource, 1, W_BLT); }
@@ -320,7 +333,7 @@ template <int I> static HRESULT APIENTRY Display(void *a) {
 #endif
     return f(a);
 }
-template <int I> static void hook_display(Device *d, void **t) { if (!t[I]) return; d->x[I] = t[I]; if (t[I] != (void *)Display<I>) RealX[I] = t[I]; t[I] = (void *)Display<I>; }
+template <int I> static void hook_display(Device *d, void **t) { if (!t[I]) return; if (t[I] != (void *)Display<I>) RealX[I] = t[I]; d->x[I] = RealX[I]; t[I] = (void *)Display<I>; }
 
 // ---------------------------------------------------------------- putting it in place
 static HRESULT APIENTRY SubObject(D3D10DDI_HDEVICE h, UINT32 id, SIZE_T n, void *in, SIZE_T m, void *out) {
@@ -347,7 +360,7 @@ static HRESULT APIENTRY CreateDevice(D3D10DDI_HADAPTER a, D3D10DDIARG_CREATEDEVI
 #endif
     HRESULT e = RealAdapter.pfnCreateDevice(a, c); say("device: interface %X version %X flags %X: %08lX", c->Interface, c->Version, c->Flags, e);
     if (FAILED(e) || c->Interface < D3D11_1_DDI_INTERFACE_VERSION || (c->Interface >> 16) != D3D11_DDI_MAJOR_VERSION || !c->ppfnRetrieveSubObject || !*c->ppfnRetrieveSubObject) return e;
-    Device *d = new (std::nothrow) Device(); if (!d) return e; d->key = c->hDrvDevice.pDrvPrivate; d->f = *c->p11_1DeviceFuncs; d->sub = *c->ppfnRetrieveSubObject;
+    Device *d = new (std::nothrow) Device(); if (!d) return e; d->key = c->hDrvDevice.pDrvPrivate; d->f = *c->p11_1DeviceFuncs; d->sub = *c->ppfnRetrieveSubObject; d->rt = c->hRTCoreLayer; if (c->p11UMCallbacks) d->error = c->p11UMCallbacks->pfnSetErrorCb;
     AcquireSRWLockExclusive(&Lock); int i = 0; while (i < 64 && Devices[i].load()) i++; if (i < 64) { Devices[i].store(d, std::memory_order_release); if (i >= Top.load()) Top.store(i + 1, std::memory_order_release); } ReleaseSRWLockExclusive(&Lock); if (i == 64) { delete d; return e; }
     auto f = c->p11_1DeviceFuncs; f->pfnCalcPrivateResourceSize = CalcResource; f->pfnCreateResource = CreateResource; f->pfnDestroyResource = DestroyResource; f->pfnResourceIsStagingBusy = Busy; f->pfnDestroyDevice = DestroyDevice;
     f->pfnDynamicIABufferMapNoOverwrite = DynamicIABufferMapNoOverwrite; f->pfnDynamicIABufferMapDiscard = DynamicIABufferMapDiscard; f->pfnDynamicResourceMapDiscard = DynamicResourceMapDiscard; f->pfnStagingResourceMap = StagingResourceMap; f->pfnResourceMap = ResourceMap;
