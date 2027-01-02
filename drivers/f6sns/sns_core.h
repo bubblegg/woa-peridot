@@ -1,5 +1,5 @@
 /* f6sns - the parts without Windows calls: the sensor hub's messages (Qualcomm "sensor client", service 400) and the reports of the sensors:
- * motion, gyroscope, magnetometer, orientation, light.
+ * motion, gyroscope, magnetometer, orientation, light, proximity.
  * Tested on the PC with test\test.c. */
 #pragma once
 typedef unsigned char u8;
@@ -201,6 +201,9 @@ static const u8 g_desc_light[] = { HEAD(0x41),
     0x0A, 0xD1, 0xE4, 0x15, 0, 0x27, 0xFF, 0xFF, 0, 0, 0x75, 16, 0x95, 1, 0x55, 0x0E, 0xB1, 0x02, 0x0A, 0xD1, 0x24, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 1, 0xB1, 0x02,
     0x0A, 0xD1, 0x34, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 1, 0xB1, 0x02, STATE_EVENT,
     0x15, 0, 0x27, 0xFF, 0xFF, 0xFF, 0x7F, 0x75, 32, 0x95, 1, 0x55, 0x0E, FIELD(0x04D1), 0xC0 };
+/* proximity: is something there (04B1, Windows' "ProximityDetection"), and centimetres (04B2). 04B3, "out of range", is not used by Windows' sensor driver */
+static const u8 g_desc_prox[] = { HEAD(0x12), LIMITS(0x04B2, 0x0E, 0x0E), STATE_EVENT,
+    0x15, 0, 0x27, 0xFF, 0xFF, 0, 0, 0x75, 16, 0x95, 1, 0x55, 0x0E, FIELD(0x04B2), 0x15, 0, 0x25, 1, 0x75, 8, 0x95, 1, 0x55, 0, FIELD(0x04B1), 0xC0 };
 #pragma pack(push, 1)
 typedef struct { u8 id, connection, reporting, power, state; u32 step_ms, step_min; u16 change; short top, bottom; } feature_t;
 typedef struct { u8 id, state, event; short x, y, z; } report_t;
@@ -208,7 +211,8 @@ typedef struct { u8 id, state, event; int x, y, z; } gyro_t;
 typedef struct { u8 id, state, event; short x, y, z; u8 accuracy; } mag_t;
 typedef struct { u8 id, state, event; short q[4]; u8 accuracy; } rot_t;
 typedef struct { u8 id, state, event; u32 centilux; } light_t;
-typedef union { u8 b[16]; report_t acc; gyro_t gyro; mag_t mag; rot_t rot; light_t light; } any_t;
+typedef struct { u8 id, state, event; u16 cm; u8 there; } prox_t;
+typedef union { u8 b[16]; report_t acc; gyro_t gyro; mag_t mag; rot_t rot; light_t light; prox_t prox; } any_t;
 #pragma pack(pop)
 #define STATE_READY 2
 #define STATE_NO_DATA 4
@@ -246,8 +250,9 @@ static int far_enough(const report_t* a, const report_t* b, u32 change)
 }
 
 /* ------------------------------------------------ the other sensors ------------------------------------------------ */
-enum { K_ACC, K_GYRO, K_MAG, K_ROT, K_LIGHT, KINDS };
+enum { K_ACC, K_GYRO, K_MAG, K_ROT, K_LIGHT, K_PROX, KINDS };
 #define SOURCES 2u
+#define PROX_FAR 5                    /* centimetres, the same two distances that Android gives to its programs: 0 and 5 */
 typedef struct { const char* name; int change; } source_t;                                 /* change = 1: tells its offset, only when that changes */
 typedef struct { const char* name; const u8* desc; u16 desc_n, size; feature_t first; u32 n; source_t src[SOURCES]; } kind_t;
 /* the first source is the sensor itself. As in Android: gyroscope and magnetometer minus the offset that the hub works out while the phone is in use; the orientation is the hub's own "rotation
@@ -259,6 +264,8 @@ static const kind_t g_kind[KINDS] = {
     { "orientation", g_desc_rot,  sizeof(g_desc_rot),  sizeof(rot_t),    { REP_ID, 1, 1, 5, STATE_READY, 100, STEP_MS_MIN, 50, 1, -1 },         1, { { "rotv", 0 } } },
     /* the hub sends its raw light values (visible, infrared) one after the other only while both of its light sensors are asked on the same connection. f6light.exe makes lux out of them */
     { "light",       g_desc_light, sizeof(g_desc_light), sizeof(light_t), { REP_ID, 1, 1, 5, STATE_READY, 250, 250, 500, 20000, 0 },             2, { { "ambient_light_raw", 1 }, { "ambient_light", 1 } } },
+    /* not from the hub: the sound driver f6snd finds out with ultrasound whether something is close to the upper edge */
+    { "proximity",   g_desc_prox, sizeof(g_desc_prox), sizeof(prox_t),   { REP_ID, 1, 1, 5, STATE_READY, 100, 100, 1, PROX_FAR, 0 },                0, { { "", 1 } } },
 };
 typedef struct { int bias[3], mat[9]; u32 has_mat, mark; } keep_t;                           /* bias: gyroscope 0.000001 rad/s, magnetometer 0.0001 uT; mat 0.000001 */
 
@@ -288,7 +295,7 @@ static int sense(u32 kind, u32 src, const news_t* w, keep_t* k, any_t* r)
 {
     int q[4], v[3];
     u32 i, j;
-    if (kind == K_LIGHT) return 0;                                                            /* light_take() */
+    if (kind == K_LIGHT || kind == K_PROX) return 0;                                                            /* light_take() */
     if (g_kind[kind].src[src].change) {
         u32 unit = kind == K_GYRO ? 1000000u : 10000u;
         if (!w->cal) return 0;
@@ -334,6 +341,13 @@ static int light_take(u32 src, const news_t* w, u32* v)
     return 1;
 }
 static void light_report(any_t* r, u32 centilux) { empty_report(K_LIGHT, r); r->light.state = STATE_READY; r->light.event = EVENT_DATA; r->light.centilux = centilux > 20000000u ? 20000000u : centilux; }
+/* 1 = near, 2 = far, anything else: not known */
+static void prox_report(any_t* r, u32 v)
+{
+    empty_report(K_PROX, r);
+    r->prox.cm = (u16)(v == 1 ? 0 : PROX_FAR); r->prox.there = v == 1;
+    if (v == 1 || v == 2) { r->prox.state = STATE_READY; r->prox.event = EVENT_DATA; }
+}
 static int apart(long long a, long long b, u32 change) { return a - b >= (long long)change || b - a >= (long long)change; }
 /* is a far enough from the last report b for what Windows wants? */
 static int news_enough(u32 kind, const any_t* a, const any_t* b, u32 change)
@@ -341,6 +355,7 @@ static int news_enough(u32 kind, const any_t* a, const any_t* b, u32 change)
     u32 i;
     if (a->b[1] != b->b[1]) return 1;
     if (kind == K_LIGHT) { u32 x = a->light.centilux, y = b->light.centilux; return (u64)(x > y ? x - y : y - x) * 10000 >= (u64)y * change && x != y; }
+    if (kind == K_PROX) return a->prox.cm != b->prox.cm;
     if (kind == K_ACC) return far_enough(&a->acc, &b->acc, change);
     if (kind == K_GYRO) return apart(a->gyro.x, b->gyro.x, change) || apart(a->gyro.y, b->gyro.y, change) || apart(a->gyro.z, b->gyro.z, change);
     if (kind == K_ROT) { for (i = 0; i < 4; i++) if (apart(a->rot.q[i], b->rot.q[i], change)) return 1; return a->rot.accuracy != b->rot.accuracy; }

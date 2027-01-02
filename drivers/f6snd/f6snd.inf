@@ -17,6 +17,7 @@ DefaultDestDir = 13
 [SourceDisksFiles]
 f6snd.sys       = 1,,
 aw882xx_acf.bin = 1,,
+ultra.bin       = 1,,
 
 [Manufacturer]
 %Mfg% = Std,NTARM64.10.0...16299
@@ -33,6 +34,7 @@ AddReg    = Snd_Reg
 [Snd_Files]
 f6snd.sys
 aw882xx_acf.bin
+ultra.bin
 
 [Snd_Reg]
 HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
@@ -44,6 +46,11 @@ AddInterface = {65E8773E-8F56-11D0-A3B9-00A0C9223196}, "Wave", Snd_Wave
 AddInterface = {EB115FFC-10C8-4964-831D-6DCB02E6F23F}, "Wave", Snd_Wave
 AddInterface = {6994AD04-93EF-11D0-A3CC-00A0C9223196}, "Topology", Snd_Topo
 AddInterface = {DDA54A40-1E4C-11D1-A050-405705C10000}, "Topology", Snd_Topo
+AddInterface = {6994AD04-93EF-11D0-A3CC-00A0C9223196}, "MicWave", Mic_Wave
+AddInterface = {65E8773D-8F56-11D0-A3B9-00A0C9223196}, "MicWave", Mic_Wave
+AddInterface = {EB115FFC-10C8-4964-831D-6DCB02E6F23F}, "MicWave", Mic_Wave
+AddInterface = {6994AD04-93EF-11D0-A3CC-00A0C9223196}, "MicTopology", Mic_Topo
+AddInterface = {DDA54A40-1E4C-11D1-A050-405705C10000}, "MicTopology", Mic_Topo
 
 [Snd_Wave]
 AddReg = Snd_Wave_Reg
@@ -61,6 +68,22 @@ HKR,EP\0,"{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2",,"{00000000-0000-0000-0000-0
 HKR,EP\0,"{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7",0x00010001,1
 HKR,EP\0,"{E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04},3",0x00000001,41,00,00,00,01,00,00,00,28,00,00,00,FE,FF,02,00,80,BB,00,00,00,DC,05,00,08,00,20,00,16,00,18,00,03,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
 
+[Mic_Wave]
+AddReg = Mic_Wave_Reg
+[Mic_Wave_Reg]
+HKR,,CLSID,,{17CCA71B-ECD7-11D0-B908-00A0C9223196}
+HKR,,FriendlyName,,%Mic%
+
+[Mic_Topo]
+AddReg = Mic_Topo_Reg
+[Mic_Topo_Reg]
+HKR,,CLSID,,{17CCA71B-ECD7-11D0-B908-00A0C9223196}
+HKR,,FriendlyName,,%MicTopo%
+; the input: 48 kHz stereo 16 bit
+HKR,EP\0,"{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2",,"{00000000-0000-0000-0000-000000000000}"
+HKR,EP\0,"{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7",0x00010001,1
+HKR,EP\0,"{E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04},3",0x00000001,41,00,00,00,01,00,00,00,28,00,00,00,FE,FF,02,00,80,BB,00,00,00,EE,02,00,04,00,10,00,16,00,10,00,03,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
+
 [Snd_Inst.NT.Services]
 AddService = f6snd, 0x00000002, Snd_Svc
 
@@ -74,6 +97,8 @@ ServiceBinary = %13%\f6snd.sys
 [Strings]
 Mfg     = "WoA peridot"
 Disk    = "f6snd install disk"
-Desc    = "Poco F6 speakers"
+Desc    = "Poco F6 sound"
 Topo    = "Poco F6 speakers (path)"
-SvcDesc = "Poco F6 speakers"
+Mic     = "Poco F6 microphones"
+MicTopo = "Poco F6 microphones (path)"
+SvcDesc = "Poco F6 sound"

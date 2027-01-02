@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.23
+- **The microphones work.** Windows shows the bottom and the top microphone as one stereo microphone. Recording and playing at the same time works. Driver `f6snd` 1.0.0.26.
+- **Proximity sensor.** This phone has no chip for it. Like Android, the audio processor now sends ultrasound through the earpiece and listens with a microphone. Programs see a normal Windows proximity sensor. It reports *near* when the phone is lifted to the ear, and it runs only while a program asks for it. The parts for it come from your own Android backup; if a backup does not have them, everything else still works. Drivers `f6sns` 1.0.0.21 and `f6rpc` 1.0.0.11.
+- New start image: it lets the audio processor fetch these parts.
+
 ## 2027.1.22
 - **Automatic brightness is switched on by the installation and the update.** Windows itself leaves it off, so the light sensor did nothing after an update until somebody switched it on in Settings > System > Display > Brightness. It is switched on once; if you switch it off, later updates leave it off.
 

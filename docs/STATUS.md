@@ -17,8 +17,8 @@ State of 2 January 2027. Everything here was seen on the phone it was developed 
 | Old 32-bit games that load for ever | `f6sector` lets them read this storage with its 4096-byte sectors. Tried with Just Cause 2 | ✅ |
 | Games with anti-cheat | some refuse to run, because of test signing or because the phone has no TPM | ⚠️ |
 | Speakers | at Xiaomi's level. Without Xiaomi's calculated speaker protection, so be careful with extreme volume boosters | ✅ |
-| Earpiece |  | ❌ |
-| Microphones |  | ❌ |
+| Earpiece | not as a sound output of its own. The proximity sensor uses it | ❌ |
+| Microphones | the bottom and the top one, as one stereo microphone. Recording and playing at the same time works. Tried on one phone | ✅ |
 | Analog USB-C headphones |  | ❔ |
 | Wi-Fi | 2.4 and 5 GHz, comes up by itself, keeps the factory address. 6 GHz was not tried | ✅ |
 | Bluetooth | audio and controllers work. Weaker reception while Wi-Fi is on. The radio used to hang after some starts; not seen in the last nine starts, cause unknown. If it happens, wait one or two minutes or restart the phone. Do not disable it in the device manager, that can make it stay away | ⚠️ |
@@ -31,7 +31,7 @@ State of 2 January 2027. Everything here was seen on the phone it was developed 
 | Accelerometer | with automatic screen rotation | ✅ |
 | Gyroscope, compass | also orientation and tilt for apps. The compass needs to be moved around after a start before it is exact, as in Android | ✅ |
 | Light sensor | automatic brightness (Settings > System > Display > Brightness). The sensor sits under the screen; a small helper takes the screen's own light away, as Android does. Measured on one phone with the screen 36 0f 0b | ✅ |
-| Proximity sensor | this phone has no chip for it. Android measures the distance with ultrasound, which needs the earpiece and a microphone | ❌ |
+| Proximity sensor | this phone has no chip for it. As in Android, ultrasound from the earpiece and a microphone measure it, with the parts from your own Android. It reports *near* when the phone is lifted to the ear, not for a hand over a phone that lies on the table. It runs only while a program asks for it. Windows itself does nothing with it. Tried on one phone | ✅ |
 | Temperature sensors | used to limit the speed | ✅ |
 | Modern Standby | the whole chip sleeps: its main supply was off for 73 to 92 % of the time in sleeps of 8 to 11 minutes, with Wi-Fi connected. Wakes up at once with the power button. A timer of Windows (a scheduled task with "wake the computer") does not wake it in time, also without the sleep of the whole chip. The battery use of a whole night, and compared with Android, has not been measured | ✅ |
 | Hibernation |  | ✅ |

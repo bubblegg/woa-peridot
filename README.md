@@ -57,8 +57,8 @@ tab brings all drivers anew through fastboot or the recovery. Windows, your prog
 | Graphics | Adreno 735: Direct3D 11 and 12 for ARM, x64 and 32-bit programs, Vulkan and OpenCL for 64-bit programs | ✅ |
 | Video | decoding and encoding in hardware, 4K at 60 plays smoothly | ✅ |
 | Screen and touch | 60 and 120 Hz, brightness, automatic rotation, touch keyboard that comes up by itself | ✅ |
-| Sensors | rotation, gyroscope, compass, light (automatic brightness) | ✅ |
-| Speakers | both | ✅ |
+| Sensors | rotation, gyroscope, compass, light (automatic brightness), proximity | ✅ |
+| Speakers and microphones | both speakers, both microphones in stereo | ✅ |
 | Wi-Fi | 2.4 and 5 GHz | ✅ |
 | Bluetooth | audio and controllers. Weaker reception while Wi-Fi is on | ⚠️ |
 | USB-C | hubs, keyboard, mouse, storage | ✅ |
@@ -68,7 +68,7 @@ tab brings all drivers anew through fastboot or the recovery. Windows, your prog
 | Android next to Windows | the installer offers it, but nobody has tried it on a phone yet | ❔ |
 | Games with anti-cheat | some refuse to run, because of test signing or the missing TPM | ⚠️ |
 | OpenGL | not in the driver | ❌ |
-| Microphones and earpiece |  | ❌ |
+| Earpiece | not as a sound output | ❌ |
 | Mobile network | no calls, SMS or mobile data | ❌ |
 | Cameras |  | ❌ |
 | Fingerprint, NFC, GPS, vibration |  | ❌ |

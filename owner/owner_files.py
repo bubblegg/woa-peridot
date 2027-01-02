@@ -81,14 +81,28 @@ def light():
     d = os.path.join(out, 'light'); os.makedirs(d, exist_ok=True); s = os.path.join(out, 'sensor_files')
     print(run('make_light.py', os.path.join(s, 'odm', 'etc', 'sensors', 'config'), os.path.join(s, 'mnt', 'vendor', 'persist', 'sensors'), os.path.join(d, 'light.bin')).strip())
 
+def ultra(t):
+    """the proximity sensor is ultrasound: two modules for the audio processor and the settings of their path. Never stops the rest: without them there is sound and recording, but no proximity"""
+    d = os.path.join(out, 'audio'); os.makedirs(d, exist_ok=True); got = os.path.join(t, 'ultra'); to = os.path.join(d, 'ultra.bin')
+    try:
+        run('super_files.py', img('super.img'), 'odm_a', r'/(capi_elus_[rt]x\.so|Fluence_acdb_cal\.acdb)$', got)
+        for n in ('capi_elus_rx.so', 'capi_elus_tx.so'):
+            if open(os.path.join(got, n), 'rb').read(4) != b'\x7fELF': raise OSError(f'{n} is damaged')
+        s = run('make_ultra.py', os.path.join(got, 'Fluence_acdb_cal.acdb'), to).strip()
+        for n in ('capi_elus_rx.so', 'capi_elus_tx.so'): put(os.path.join(got, n), 'sensor_files/odm/lib/rfsa/adsp')
+        print(s)
+    except (Exception, SystemExit) as e:
+        open(to, 'wb').write(b'F6US' + bytes(32)); print(f'NOTE: no proximity sensor, this Android does not have what it needs: {str(e)[-300:]}')      # the driver reads "nothing" out of this
+
+
 def keys(t): os.makedirs(os.path.join(out, 'keys'), exist_ok=True); run('make_batt_key.py', img('super.img'), os.path.join(out, 'keys', 'batt_key.h'))
 
 
 with tempfile.TemporaryDirectory() as t:
     os.makedirs(out, exist_ok=True)
-    with ThreadPoolExecutor(6) as p:
+    with ThreadPoolExecutor(7) as p:
         bad = []      # everything that is wrong is said at once, not one thing with every try
-        for j in [p.submit(from_super, 'vendor_a', t), p.submit(from_super, 'odm_a', t), p.submit(either, from_dsp, t), p.submit(from_persist, t), p.submit(either, from_fat, t), p.submit(keys, t)]:
+        for j in [p.submit(from_super, 'vendor_a', t), p.submit(from_super, 'odm_a', t), p.submit(either, from_dsp, t), p.submit(from_persist, t), p.submit(either, from_fat, t), p.submit(keys, t), p.submit(ultra, t)]:
             try: j.result()
             except SystemExit as e: bad.append(str(e))
             except Exception as e: bad.append(f'STOP: {type(e).__name__}: {e}')

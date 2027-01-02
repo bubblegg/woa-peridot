@@ -1,4 +1,4 @@
-/* f6sns - the Poco F6's sensors for Windows: motion, gyroscope, magnetometer, orientation, light.
+/* f6sns - the Poco F6's sensors for Windows: motion, gyroscope, magnetometer, orientation, light, proximity.
  *
  * They belong to the sensor hub in the audio processor (f6rpc gives the hub its settings files). This driver asks the hub for them, over Qualcomm's own
  * message router (qcipcrouter, \\.\IPC, the same calls as its qsocketipcrum.dll), and shows each to Windows as a HID sensor through Microsoft's virtual
@@ -6,7 +6,9 @@
  * Each sensor has its own thread and its own connection, so none waits for another. The hub only measures what Windows wants at the moment, and nothing while the
  * screen is off: a program that forgot to close a sensor would keep the phone awake all night. The router is closed otherwise, and before the whole system goes down. Log: C:\f6dev\logs\f6sns.log.
  * The light sensor sits under the screen and sees the screen's light as well. The helper f6light.exe knows the picture there and works out the light of the room: it asks with one call,
- * gets the sensor's numbers when Windows wants light values, and brings the result with its next call. */
+ * gets the sensor's numbers when Windows wants light values, and brings the result with its next call.
+ * Proximity does not come from the hub: the sound driver f6snd measures it with ultrasound. The two drivers talk through Windows' callback object
+ * \Callback\F6Proximity: 1 = a program wants it (0/1), 2 = near (1), far (2) or not known (0), 3 = the sound driver can do it (0/1), 4 = can anybody? */
 #include <ntifs.h>
 #include <wdf.h>
 #include <ntstrsafe.h>
@@ -23,6 +25,7 @@
 #define ROOM 0x10008u
 #define LIGHT_FAST_MS 250u           /* the light: a new question for the helper, when the values moved and when they did not */
 #define LIGHT_SLOW_MS 1000u
+#define PROX_HOLD_MS 3000u           /* proximity stays on so long after the last program: Windows stops the sensor after every single question, and each start costs half a second */
 #define QUIET_MS 3000u              /* so long without a value although they are switched on: start over */
 
 NTSYSAPI NTSTATUS NTAPI ZwCancelIoFileEx(HANDLE file, PIO_STATUS_BLOCK which, PIO_STATUS_BLOCK result);   /* exported, but not in the kernel headers */
@@ -33,7 +36,7 @@ static EVT_WDF_DEVICE_PREPARE_HARDWARE evt_prepare;
 static EVT_WDF_DEVICE_RELEASE_HARDWARE evt_release;
 static EVT_WDF_DRIVER_UNLOAD evt_unload;
 static KSTART_ROUTINE worker;
-static CALLBACK_FUNCTION on_system;
+static CALLBACK_FUNCTION on_system, on_prox;
 static EVT_VHF_ASYNC_OPERATION on_get, on_set, on_input;
 static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL on_light;
 static EVT_WDF_OBJECT_CONTEXT_CLEANUP on_gone;
@@ -58,11 +61,14 @@ typedef struct {
 static sen_t g_s[KINDS];
 static KEVENT g_stop_ev;
 static volatile LONG g_away, g_dark;                      /* the system goes down; the screen is off */
-static PVOID g_pow_cb, g_dark_cb;
+static PVOID g_pow_cb, g_dark_cb, g_prox_reg;
+static PCALLBACK_OBJECT g_prox_cb;
+static volatile LONG g_prox, g_prox_can, g_prox_new;     /* what f6snd said last; whether it can measure; it has just come */
+static PDEVICE_OBJECT g_dev;
 static WDFDEVICE g_light_dev;                              /* the helper's door */
 static WDFQUEUE g_light_q;                                /* its question, until there are numbers for it */
 /* tells Windows the virtual devices apart; the motion sensor keeps the one it always had (none) */
-static WCHAR g_id[KINDS][39] = { L"", L"{F6A10002-5343-4E53-8635-000000000001}", L"{F6A10003-5343-4E53-8635-000000000001}", L"{F6A10004-5343-4E53-8635-000000000001}", L"{F6A10005-5343-4E53-8635-000000000001}" };
+static WCHAR g_id[KINDS][39] = { L"", L"{F6A10002-5343-4E53-8635-000000000001}", L"{F6A10003-5343-4E53-8635-000000000001}", L"{F6A10004-5343-4E53-8635-000000000001}", L"{F6A10005-5343-4E53-8635-000000000001}", L"{F6A10006-5343-4E53-8635-000000000001}" };
 
 static VOID say(_In_z_ _Printf_format_string_ PCSTR fmt, ...)
 {
@@ -319,6 +325,43 @@ out:
     ipc_close(s);
     return ok;
 }
+/* ------------------------------------------------ proximity ------------------------------------------------ */
+static VOID on_prox(PVOID ctx, PVOID what, PVOID v)
+{
+    UNREFERENCED_PARAMETER(ctx);
+    if ((ULONG_PTR)what == 2) InterlockedExchange(&g_prox, (LONG)(ULONG_PTR)v);
+    else if ((ULONG_PTR)what == 3) { InterlockedExchange(&g_prox_can, v != NULL); InterlockedExchange(&g_prox_new, 1); }
+    else return;
+    KeSetEvent(&g_s[K_PROX].kick_ev, IO_NO_INCREMENT, FALSE);
+}
+static VOID prox_want(BOOLEAN on) { if (g_prox_cb) ExNotifyCallback(g_prox_cb, (PVOID)1, (PVOID)(ULONG_PTR)on); }
+/* as long as Windows wants it. Each change in what Windows wants gets an answer too: it waits for a first value each time it starts listening */
+static VOID prox_session(sen_t* s)
+{
+    PVOID ev[2] = { &g_stop_ev, &s->kick_ev };
+    feature_t f;
+    any_t r;
+    LARGE_INTEGER d;
+    ULONG n = 0, left = 0;
+    BOOLEAN idle = FALSE;
+    say("proximity: wanted");
+    InterlockedExchange(&g_prox_new, 1);
+    for (;;) {
+        KeClearEvent(&s->kick_ev);
+        feat(s, &f);
+        if (over()) break;
+        if (wanted(&f)) idle = FALSE;
+        else if (!idle) { idle = TRUE; left = now_ms(); }
+        if (idle && now_ms() - left >= PROX_HOLD_MS) break;
+        if (InterlockedExchange(&g_prox_new, 0)) prox_want(TRUE);
+        if (!idle) { prox_report(&r, (u32)g_prox); show(s, &r); n++; }
+        d.QuadPart = -10000LL * PROX_HOLD_MS;
+        KeWaitForMultipleObjects(2, ev, WaitAny, Executive, KernelMode, FALSE, idle ? &d : NULL, NULL);
+    }
+    prox_want(FALSE);
+    say("proximity: stopped after %u reports", n);
+}
+static NTSTATUS sen_show(sen_t* s);
 static VOID worker(PVOID ctx)
 {
     sen_t* s = (sen_t*)ctx;
@@ -331,10 +374,12 @@ static VOID worker(PVOID ctx)
         feat(s, &f);
         if (KeWaitForMultipleObjects(2, ev, WaitAny, Executive, KernelMode, FALSE, wanted(&f) && !over() ? &d : NULL, NULL) == STATUS_WAIT_0) break;
         KeClearEvent(&s->kick_ev);
+        if (!s->vhf) { if (g_prox_can && !NT_SUCCESS(sen_show(s))) g_prox_can = 0; continue; }   /* proximity: only when there is somebody to measure it */
         feat(s, &f);
         if (!wanted(&f)) { failed = 0; continue; }
         KeClearEvent(&s->idle_ev);
-        if (!over()) { if (session(s, failed < 3 || failed % 30 == 0)) failed = 0; else failed++; }
+        if (s->kind == K_PROX) { if (!over()) prox_session(s); }
+        else if (!over()) { if (session(s, failed < 3 || failed % 30 == 0)) failed = 0; else failed++; }
         KeSetEvent(&s->idle_ev, IO_NO_INCREMENT, FALSE);
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -414,15 +459,12 @@ static VOID sen_stop(sen_t* s)                            /* g_stop_ev is set */
     }
     if (s->vhf) { VhfDelete(s->vhf, TRUE); s->vhf = NULL; }
 }
-static NTSTATUS sen_start(sen_t* s, PDEVICE_OBJECT dev)
+static NTSTATUS sen_show(sen_t* s)
 {
     const kind_t* k = &g_kind[s->kind];
     VHF_CONFIG c;
-    HANDLE th;
     NTSTATUS st;
-    s->feat = k->first;
-    empty_report(s->kind, &s->last);
-    VHF_CONFIG_INIT(&c, dev, k->desc_n, (PUCHAR)k->desc);
+    VHF_CONFIG_INIT(&c, g_dev, k->desc_n, (PUCHAR)k->desc);
     c.VhfClientContext = s;
     c.VendorID = 0x05C6; c.ProductID = (USHORT)(0xF6A1 + s->kind); c.VersionNumber = 1;
     if (s->kind != K_ACC) { c.InstanceID = g_id[s->kind]; c.InstanceIDLength = sizeof(g_id[0]); }
@@ -431,8 +473,22 @@ static NTSTATUS sen_start(sen_t* s, PDEVICE_OBJECT dev)
     c.EvtVhfAsyncOperationGetInputReport = on_input;
     st = VhfCreate(&c, &s->vhf);
     if (!NT_SUCCESS(st)) { s->vhf = NULL; say("%s: no virtual sensor: %08X", k->name, st); return st; }
+    if (s->kind == K_PROX) { st = VhfStart(s->vhf); say("---- %s started, %08X", k->name, st); }
+    return st;
+}
+static NTSTATUS sen_start(sen_t* s, PDEVICE_OBJECT dev)
+{
+    const kind_t* k = &g_kind[s->kind];
+    HANDLE th;
+    NTSTATUS st = STATUS_SUCCESS;
+    g_dev = dev;
+    s->feat = k->first;
+    empty_report(s->kind, &s->last);
+    if (s->kind != K_PROX) st = sen_show(s);
+    if (!NT_SUCCESS(st)) return st;
     st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, worker, s);
     if (NT_SUCCESS(st)) { st = ObReferenceObjectByHandle(th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, &s->thread, NULL); ZwClose(th); }
+    if (s->kind == K_PROX) { if (g_prox_cb) ExNotifyCallback(g_prox_cb, (PVOID)4, NULL); return st; }
     if (NT_SUCCESS(st)) st = VhfStart(s->vhf);
     say("---- %s started, %08X", k->name, st);
     return st;
@@ -489,9 +545,11 @@ static VOID tidy(VOID)
         if (s->buf) { ExFreePoolWithTag(s->buf, TAG); s->buf = NULL; }
     }
 }
+static VOID prox_end(VOID) { if (g_prox_reg) { ExUnregisterCallback(g_prox_reg); g_prox_reg = NULL; } if (g_prox_cb) { ObDereferenceObject(g_prox_cb); g_prox_cb = NULL; } }
 static VOID evt_unload(WDFDRIVER drv)
 {
     UNREFERENCED_PARAMETER(drv);
+    prox_end();
     if (g_pow_cb) { ExUnregisterCallback(g_pow_cb); g_pow_cb = NULL; }
     tidy();
 }
@@ -523,5 +581,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
     if (!NT_SUCCESS(st)) { tidy(); return st; }
     InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     if (NT_SUCCESS(ExCreateCallback(&cb, &oa, FALSE, TRUE))) { g_pow_cb = ExRegisterCallback(cb, on_system, NULL); ObDereferenceObject(cb); }
+    RtlInitUnicodeString(&name, L"\\Callback\\F6Proximity");
+    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+    if (NT_SUCCESS(ExCreateCallback(&g_prox_cb, &oa, TRUE, TRUE))) g_prox_reg = ExRegisterCallback(g_prox_cb, on_prox, NULL); else g_prox_cb = NULL;
     return STATUS_SUCCESS;
 }

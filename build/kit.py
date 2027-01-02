@@ -27,7 +27,7 @@ D = lambda *a: os.path.join(R, 'drivers', *a)
 rd = lambda p: open(p, 'rb').read()
 PKG = {p['name']: p for p in json.load(open(os.path.join(HERE, 'packages.json')))['packages']}
 # our own drivers: package -> files besides the INF. {o} = owner's files, {b} = built files
-OWN = {'f6load': [], 'f6ipcc': [], 'f6touch': [], 'f6btn': [], 'f6tsens': [], 'f6pmgl': [], 'f6rpc': [], 'f6sns': ['{o}/light/light.bin', '{b}/light/f6light.exe'], 'f6sector': [], 'f6snd': ['{o}/audio/aw882xx_acf.bin']}
+OWN = {'f6load': [], 'f6ipcc': [], 'f6touch': [], 'f6btn': [], 'f6tsens': [], 'f6pmgl': [], 'f6rpc': [], 'f6sns': ['{o}/light/light.bin', '{b}/light/f6light.exe'], 'f6sector': [], 'f6snd': ['{o}/audio/aw882xx_acf.bin', '{o}/audio/ultra.bin']}
 OFFICIAL = {n: (Q8 if n.endswith('8380') else Q7) for n, p in PKG.items() if p['kind'] == 'official'}
 
 

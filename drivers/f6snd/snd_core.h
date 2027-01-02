@@ -12,6 +12,15 @@
 #define ID_DEC 0x6202u
 #define ID_MFC 0x6203u
 #define ID_TDM 0x6204u
+#define ID_LINE 0x6002u              /* the speaker line as a graph of its own: normal sound and ultrasound both end in it */
+#define ID_MIX 0x6208u
+#define ID_LANE 0x6209u
+#define MIX_SOUND 2u                 /* inputs of the mixing point, as Android uses them: left and right, and the ultrasound */
+#define MIX_ULTRA 4u
+#define ID_REC 0x6011u               /* recording */
+#define ID_MIC 0x6212u
+#define ID_ENC 0x6213u
+#define ID_RD 0x6214u
 #define OP_GRAPH_OPEN 0x01001000u
 #define OP_GRAPH_PREPARE 0x01001001u
 #define OP_GRAPH_START 0x01001002u
@@ -30,6 +39,10 @@
 #define RSP_HW_RELEASE 0x02001003u
 #define RSP_SPF_STATE 0x02001007u
 #define RSP_WRITTEN 0x05001004u
+#define OP_READ 0x0400100Bu
+#define RSP_READ 0x05001005u
+#define CLK_MIC_TX 0x30Cu            /* the clocks of the two microphone blocks inside the audio processor */
+#define CLK_MIC_VA 0x307u
 #define CLK_LINE 0x208u              /* quinary TDM bit clock, Android logs the same number (520) */
 
 typedef struct { unsigned int n; unsigned int w[MSG_WORDS]; } words_t;
@@ -69,50 +82,150 @@ static __inline void par1(words_t* m, unsigned int module, unsigned int id, unsi
     par_end(m, at);
 }
 
-/* Windows' memory -> PCM -> converter to 96 kHz -> speaker line; two containers of Xiaomi's kind, 1 ms frames (performance mode 2) */
-static __inline void msg_graph(words_t* m)
+/* A graph out of small lists, each ending with a 0 in front. Container: number, place (1 = general, 4 = at the hardware), stack. Module: container, kind,
+ * number, inputs, outputs. Link: from, output, to, input. Modules of one container stand together */
+typedef struct { unsigned int id, mode, direction, scenario; } sub_t;
+typedef struct { unsigned int id, place, stack; } cont_t;
+typedef struct { unsigned int cont, kind, id, in, out; } mod_t;
+typedef struct { unsigned int from, out, to, in; } link_t;
+static __inline void msg_links(words_t* m, const link_t* k)
 {
-    static const unsigned int con[3][2] = { { ID_WR, ID_DEC }, { ID_DEC, ID_MFC }, { ID_MFC, ID_TDM } };
-    unsigned int at, i;
+    unsigned int at = par_begin(m, 1, 0x08001004), i, n;
+    for (n = 0; k[n].from; n++) ;
+    put(m, n);
+    for (i = 0; i < n; i++) { put(m, k[i].from); put(m, k[i].out); put(m, k[i].to); put(m, k[i].in); }
+    par_end(m, at);
+}
+static __inline void msg_open(words_t* m, const sub_t* s, const cont_t* c, const mod_t* d, const link_t* k)
+{
+    unsigned int at, i, j, n;
     msg_begin(m, PORT_APM, PORT_APM, OP_GRAPH_OPEN, 1);
     at = par_begin(m, 1, 0x08001001);
-    put(m, 1); put(m, ID_GRAPH); put(m, 3);
-    put(m, 0x0800100E); put(m, 4); put(m, 2);
-    put(m, 0x0800100F); put(m, 4); put(m, 2);
-    put(m, 0x08001010); put(m, 4); put(m, 1);
+    put(m, 1); put(m, s->id); put(m, 3);
+    put(m, 0x0800100E); put(m, 4); put(m, s->mode);
+    put(m, 0x0800100F); put(m, 4); put(m, s->direction);
+    put(m, 0x08001010); put(m, 4); put(m, s->scenario);
     par_end(m, at);
     at = par_begin(m, 1, 0x08001000);
-    put(m, 2);
-    for (i = 0; i < 2; i++) {
-        put(m, 0x6101 + i); put(m, 6);
+    for (n = 0; c[n].id; n++) ;
+    put(m, n);
+    for (i = 0; i < n; i++) {
+        put(m, c[i].id); put(m, 6);
         put(m, 0x08001174); put(m, 4); put(m, 1);
         put(m, 0x080010CB); put(m, 4); put(m, 0xFFFFFFFF);
         put(m, 0x08001011); put(m, 8); put(m, 1); put(m, 0x0B001001);
-        put(m, 0x08001012); put(m, 4); put(m, i ? 4 : 1);
-        put(m, 0x08001013); put(m, 4); put(m, 8192);
+        put(m, 0x08001012); put(m, 4); put(m, c[i].place);
+        put(m, 0x08001013); put(m, 4); put(m, c[i].stack);
         put(m, 0x08001014); put(m, 4); put(m, 2);
     }
     par_end(m, at);
     at = par_begin(m, 1, 0x08001002);
-    put(m, 2);
-    put(m, ID_GRAPH); put(m, 0x6101); put(m, 2); put(m, 0x07001000); put(m, ID_WR); put(m, 0x07001005); put(m, ID_DEC);
-    put(m, ID_GRAPH); put(m, 0x6102); put(m, 2); put(m, 0x07001015); put(m, ID_MFC); put(m, 0x0700100E); put(m, ID_TDM);
+    put(m, n);
+    for (i = 0; d[i].cont; i = j) {
+        for (j = i; d[j].cont == d[i].cont; j++) ;
+        put(m, s->id); put(m, d[i].cont); put(m, j - i);
+        for (n = i; n < j; n++) { put(m, d[n].kind); put(m, d[n].id); }
+    }
     par_end(m, at);
+    for (n = 0; d[n].cont; n++) ;
     at = par_begin(m, 1, 0x08001003);
-    put(m, 4);
-    for (i = 0; i < 4; i++) { put(m, ID_WR + i); put(m, 1); put(m, 0x08001015); put(m, 8); put(m, i != 0); put(m, i != 3); }
+    put(m, n);
+    for (i = 0; i < n; i++) { put(m, d[i].id); put(m, 1); put(m, 0x08001015); put(m, 8); put(m, d[i].in); put(m, d[i].out); }
     par_end(m, at);
-    at = par_begin(m, 1, 0x08001004);
-    put(m, 3);
-    for (i = 0; i < 3; i++) { put(m, con[i][0]); put(m, 1); put(m, con[i][1]); put(m, 2); }
+    msg_links(m, k);
+}
+/* the end of it all, as Xiaomi's: mixing point -> speaker line with three channels (left, right, ultrasound). Fast frames (mode 2) */
+static __inline void msg_line(words_t* m)
+{
+    static const sub_t s = { ID_LINE, 2, 2, 0xFFFFFFFF };
+    static const cont_t c[] = { { 0x6103, 4, 4096 }, { 0 } };
+    static const mod_t d[] = { { 0x6103, 0x07001098, ID_MIX, 2, 1 }, { 0x6103, 0x0700101A, ID_LANE, 1, 1 }, { 0x6103, 0x0700100E, ID_TDM, 1, 0 }, { 0 } };
+    static const link_t k[] = { { ID_MIX, 1, ID_LANE, 2 }, { ID_LANE, 1, ID_TDM, 2 }, { 0 } };
+    msg_open(m, &s, c, d, k);
+}
+/* Windows' memory -> PCM -> converter to 96 kHz; two containers of Xiaomi's kind */
+static __inline void msg_graph(words_t* m)
+{
+    static const sub_t s = { ID_GRAPH, 2, 2, 1 };
+    static const cont_t c[] = { { 0x6101, 1, 8192 }, { 0x6102, 4, 8192 }, { 0 } };
+    static const mod_t d[] = { { 0x6101, 0x07001000, ID_WR, 0, 1 }, { 0x6101, 0x07001005, ID_DEC, 1, 1 }, { 0x6102, 0x07001015, ID_MFC, 1, 1 }, { 0 } };
+    static const link_t k[] = { { ID_WR, 1, ID_DEC, 2 }, { ID_DEC, 1, ID_MFC, 2 }, { 0 } };
+    msg_open(m, &s, c, d, k);
+}
+/* microphones -> PCM -> our memory */
+static __inline void msg_rec(words_t* m)
+{
+    static const sub_t s = { ID_REC, 1, 1, 1 };
+    static const cont_t c[] = { { 0x6111, 1, 8192 }, { 0x6112, 4, 8192 }, { 0 } };
+    static const mod_t d[] = { { 0x6112, 0x07001024, ID_MIC, 0, 1 }, { 0x6111, 0x07001004, ID_ENC, 1, 1 }, { 0x6111, 0x07001001, ID_RD, 1, 0 }, { 0 } };
+    static const link_t k[] = { { ID_MIC, 1, ID_ENC, 2 }, { ID_ENC, 1, ID_RD, 2 }, { 0 } };
+    msg_open(m, &s, c, d, k);
+}
+/* one link between two graphs that are both open */
+static __inline void msg_join(words_t* m, unsigned int from, unsigned int out, unsigned int to, unsigned int in)
+{
+    link_t k[2];
+    k[0].from = from; k[0].out = out; k[0].to = to; k[0].in = in; k[1].from = 0;
+    msg_begin(m, PORT_APM, PORT_APM, OP_GRAPH_OPEN, 1);
+    msg_links(m, k);
+}
+static __inline void msg_par(words_t* m, unsigned int module, unsigned int id, const unsigned int* v, unsigned int n)
+{
+    unsigned int at, i;
+    msg_begin(m, PORT_APM, PORT_APM, OP_SET_CFG, 1);
+    at = par_begin(m, module, id);
+    for (i = 0; i < n; i++) put(m, v[i]);
     par_end(m, at);
 }
+/* the line's settings. The first two belong to the mixing point (Fluence_acdb_cal.acdb, label C0000040, three slots): which input goes to which channel */
+#define LINE_SETTINGS 7u
+static __inline int msg_line_setting(words_t* m, unsigned int which)
+{
+    static const unsigned int mix[] = { 3, 2, 0, 1, 0, 2, 1, 1, 1, 4, 0, 1, 2 }, out[] = { 1, 1, 0x1F0020, 3, 0x20001, 3 };
+    static const unsigned int lay[] = { 3, 0, 0x10001, 7, 0x200004, 0, 1 };      /* VA, primary, clock from inside, data out, slots 0..2 of 4, 32 bit, one bit of delay */
+    static const unsigned int fmt[] = { 96000, 32 | (3 << 16), 1 }, one[] = { 1 }, two[] = { 2 }, lane[] = { 0, 0, 4, 0 };   /* without the last one the start is refused */
+    switch (which) {
+    case 0: msg_par(m, ID_MIX, 0x080011BD, mix, 13); return 1;
+    case 1: msg_par(m, ID_MIX, 0x080011BE, out, 6); return 1;
+    case 2: msg_par(m, ID_TDM, 0x0800101B, lay, 7); return 1;
+    case 3: msg_par(m, ID_TDM, 0x08001017, fmt, 3); return 1;
+    case 4: msg_par(m, ID_TDM, 0x08001018, one, 1); return 1;
+    case 5: msg_par(m, ID_TDM, 0x0800106A, two, 1); return 1;
+    case 6: msg_par(m, ID_TDM, 0x0800113C, lane, 4); return 1;
+    }
+    return 0;
+}
+/* recording: both microphones, 48 kHz, 16 bit. Setting 3 is refused for two channels and not needed then */
+#define REC_SETTINGS 7u
+#define REC_MAY_FAIL 3u
+static __inline int msg_rec_setting(words_t* m, unsigned int which)
+{
+    static const unsigned int line[] = { 1, 4, 12 }, fmt[] = { 48000, 16 | (2 << 16), 1 }, one[] = { 1 }, h[] = { 0x300001 }, nul[] = { 0, 0 };
+    static const unsigned int pcm[] = { 1, 0x09001000, 20, 16 | (1 << 16), 16 | (15 << 16), 1 | (1 << 16), 2 << 16, 1 | (2 << 8) };
+    switch (which) {
+    case 0: msg_par(m, ID_MIC, 0x08001063, line, 3); return 1;
+    case 1: msg_par(m, ID_MIC, 0x08001017, fmt, 3); return 1;
+    case 2: msg_par(m, ID_MIC, 0x08001018, one, 1); return 1;
+    case 3: msg_par(m, ID_MIC, 0x0800108A, h, 1); return 1;
+    case 4: msg_par(m, ID_MIC, 0x08001176, nul, 1); return 1;
+    case 5: msg_par(m, ID_ENC, 0x08001008, pcm, 8); return 1;
+    case 6: msg_par(m, ID_RD, 0x08001007, nul, 2); return 1;
+    }
+    return 0;
+}
+static __inline void msg_read(words_t* m, unsigned long long at, unsigned int handle, unsigned int size)
+{
+    unsigned int i;
+    msg_begin(m, PORT_US, ID_RD, OP_READ, 0);
+    put(m, (unsigned int)at); put(m, (unsigned int)(at >> 32)); put(m, handle); put(m, size);
+    for (i = 0; i < 4; i++) put(m, 0);
+}
 /* the settings one after the other; returns 0 when there are no more */
-#define SETTINGS 8u
+#define SETTINGS 3u
 static __inline int msg_setting(words_t* m, unsigned int which, unsigned int rate, unsigned int bits)
 {
     unsigned int at;
-    msg_begin(m, which == 7 ? PORT_US : PORT_APM, which == 7 ? ID_WR : PORT_APM, OP_SET_CFG, 1);
+    msg_begin(m, which == 2 ? PORT_US : PORT_APM, which == 2 ? ID_WR : PORT_APM, OP_SET_CFG, 1);
     switch (which) {
     case 0: /* what the decoder gives on: one block per channel */
         at = par_begin(m, ID_DEC, 0x08001008);
@@ -125,24 +238,7 @@ static __inline int msg_setting(words_t* m, unsigned int which, unsigned int rat
         put(m, 96000); put(m, 32 | (2 << 16)); put(m, 1 | (2 << 16));
         par_end(m, at);
         return 1;
-    case 2: /* line layout: VA, primary, clock from inside, data out, slots 0 and 1 of 4, 32 bit, one bit of delay */
-        at = par_begin(m, ID_TDM, 0x0800101B);
-        put(m, 3); put(m, 0); put(m, 0x10001); put(m, 3); put(m, 0x200004); put(m, 0); put(m, 1);
-        par_end(m, at);
-        return 1;
-    case 3:
-        at = par_begin(m, ID_TDM, 0x08001017);
-        put(m, 96000); put(m, 32 | (2 << 16)); put(m, 1);
-        par_end(m, at);
-        return 1;
-    case 4: par1(m, ID_TDM, 0x08001018, 1); return 1;
-    case 5: par1(m, ID_TDM, 0x0800106A, 2); return 1;
-    case 6: /* without this one the start is refused */
-        at = par_begin(m, ID_TDM, 0x0800113C);
-        put(m, 0); put(m, 0); put(m, 4); put(m, 0);
-        par_end(m, at);
-        return 1;
-    case 7: /* what comes from Windows */
+    case 2: /* what comes from Windows */
         at = par_begin(m, ID_WR, 0x0800100C);
         put(m, 1); put(m, 0x09001000); put(m, 20);
         put(m, rate); put(m, bits | (1 << 16)); put(m, bits | ((bits - 1) << 16)); put(m, 1 | (2 << 16)); put(m, 1 | (2 << 8));
@@ -151,12 +247,12 @@ static __inline int msg_setting(words_t* m, unsigned int which, unsigned int rat
     }
     return 0;
 }
-static __inline void msg_graph_op(words_t* m, unsigned int op)
+static __inline void msg_graph_op(words_t* m, unsigned int graph, unsigned int op)
 {
     unsigned int at;
     msg_begin(m, PORT_APM, PORT_APM, op, 1);
     at = par_begin(m, 1, 0x08001005);
-    put(m, 1); put(m, ID_GRAPH);
+    put(m, 1); put(m, graph);
     par_end(m, at);
 }
 /* the audio processor's hardware: 1 = core, 2 = codec part. For the core Android asks this phone's firmware with another parameter, "do not
@@ -165,6 +261,15 @@ static __inline void msg_hw(words_t* m, unsigned int op, unsigned int id)
 {
     msg_begin(m, PORT_APM, PORT_PRM, op, 1);
     par1(m, 2, id == 1 ? 0x08001A6E : 0x08001032, id);
+}
+static __inline void msg_mic_clock(words_t* m, unsigned int id, int on)
+{
+    unsigned int at;
+    msg_begin(m, PORT_APM, PORT_PRM, on ? OP_HW_REQUEST : OP_HW_RELEASE, 1);
+    at = par_begin(m, 2, 0x0800102C);
+    put(m, 1); put(m, id);
+    if (on) { put(m, 19200000); put(m, 1); put(m, 0); }
+    par_end(m, at);
 }
 static __inline void msg_clock(words_t* m, int on)
 {
@@ -189,6 +294,44 @@ static __inline void msg_write(words_t* m, unsigned long long at, unsigned int h
 }
 static __inline int is_ok(const unsigned int* a, unsigned int n) { return n >= 8 && a[5] == RSP_BASIC && a[7] == 0; }
 
+/* ---- ultrasound: Xiaomi's graphs and settings in one file (tools\us_pack.py): 9 words, then records of kind, length, bytes ---- */
+#define ULTRA_MAGIC 0x53553646u
+#define ULTRA_HEAD 9u
+enum { U_OPEN, U_SET, U_LOAD, U_UNLOAD };
+#define OP_LOAD 0x0100101Eu          /* modules of our own: into and out of the audio processor's list; their parameters lie in the shared memory */
+#define OP_UNLOAD 0x0100101Fu
+#define OP_TELL 0x0100100Eu          /* "tell me": asked at the module itself */
+#define MSG_EVENT 0x03001000u
+#define EV_NEAR 0x08001358u          /* value 1 = near, 2 = far */
+#define PAR_COMMAND 0x08001356u      /* commands to the listening module; 0xA3000000 the sound goes to the earpiece, 0xA3000001 to the loudspeaker */
+/* is the whole file in order? Every record has to fit into one message */
+static __inline int ultra_ok(const unsigned int* f, unsigned int words)
+{
+    unsigned int i, at = ULTRA_HEAD;
+    if (words < ULTRA_HEAD || f[0] != ULTRA_MAGIC || f[1] != 1 || f[8] < 3 || f[8] > 64) return 0;
+    for (i = 0; i < f[8]; i++) {
+        if (at + 2 > words || f[at] > U_UNLOAD || !f[at + 1] || f[at + 1] % 4 || f[at + 1] / 4 > MSG_WORDS - 10 || f[at + 1] / 4 > words - at - 2) return 0;
+        at += 2 + f[at + 1] / 4;
+    }
+    return at == words;
+}
+static __inline void msg_raw(words_t* m, unsigned int op, const unsigned int* v, unsigned int words)
+{
+    unsigned int i;
+    msg_begin(m, PORT_APM, PORT_APM, op, 1);
+    for (i = 0; i < words; i++) put(m, v[i]);
+}
+static __inline void msg_list(words_t* m, unsigned int op, unsigned long long at, unsigned int handle, unsigned int size)
+{
+    msg_begin(m, 0x2005, 3, op, 0);
+    put(m, (unsigned int)at); put(m, (unsigned int)(at >> 32)); put(m, handle); put(m, size);
+}
+static __inline void msg_tell(words_t* m, unsigned int module, unsigned int what)
+{
+    msg_begin(m, PORT_US, module, OP_TELL, 1);
+    put(m, module); put(m, what); put(m, 1); put(m, 0); put(m, 0); put(m, 0);
+}
+
 /* ---- amplifier AW88261 ---- */
 #define TUNE_MAX 80u
 typedef struct { unsigned int n; unsigned char reg[TUNE_MAX]; unsigned short val[TUNE_MAX]; } tune_t;
@@ -196,8 +339,8 @@ typedef struct { unsigned int n; unsigned char reg[TUNE_MAX]; unsigned short val
 static __inline unsigned int rd16(const unsigned char* p) { return p[0] | (p[1] << 8); }
 static __inline unsigned int rd32(const unsigned char* p) { return rd16(p) | (rd16(p + 2) << 16); }
 
-/* the "Music" values of one amplifier out of Xiaomi's aw882xx_acf.bin (layout as in Linux sound/soc/codecs/aw88395/aw88395_lib.c) */
-static __inline int tune_read(const unsigned char* f, unsigned int len, unsigned int amp, tune_t* t)
+/* the values of one amplifier ("Music": loudspeaker, "Receiver": upper speaker as an earpiece) out of Xiaomi's aw882xx_acf.bin (layout as in Linux sound/soc/codecs/aw88395/aw88395_lib.c) */
+static __inline int tune_read(const unsigned char* f, unsigned int len, unsigned int amp, const char* name, tune_t* t)
 {
     unsigned int i, k, n;
     t->n = 0;
@@ -207,7 +350,9 @@ static __inline int tune_read(const unsigned char* f, unsigned int len, unsigned
     for (i = 0; i < n; i++) {
         const unsigned char* e = f + 0x40 + 0x60 * i;
         unsigned int kind = rd32(e + 0x2C), size = rd32(e + 0x30), off = rd32(e + 0x34), sum = 0;
-        if (rd16(e + 0x24) != amp || kind != 4 || e[0x3C] != 'M' || e[0x3D] != 'u' || e[0x3E] != 's' || e[0x3F] != 'i' || e[0x40] != 'c' || e[0x41]) continue;
+        if (rd16(e + 0x24) != amp || kind != 4) continue;
+        for (k = 0; name[k] && e[0x3C + k] == (unsigned char)name[k]; k++) ;
+        if (name[k] || e[0x3C + k]) continue;
         if (size < 64 || size > len || off > len - size || (size - 60) % 4 || (size - 60) / 4 > TUNE_MAX) return 0;
         for (k = 4; k < size; k++) sum += f[off + k];
         if (sum != rd32(f + off)) return 0;

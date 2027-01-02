@@ -45,6 +45,8 @@
 #define SOUND_NOTE2   0xD4B000C0ULL
 #define SENS_NOTE1    0xD4B00100ULL
 #define SENS_NOTE2    0xD4B00120ULL
+#define AUDIO_NOTE1   0xD4B00200ULL
+#define AUDIO_NOTE2   0xD4B00220ULL
 
 // apps-smmu@15000000; stream and mask of qcom,wcn6750: iommus = <&apps_smmu 0x1400 0x1>
 #define SMMU_REG(o)   (*(volatile UINT32 *)(UINTN)(0x15000000ULL + (o)))
@@ -60,6 +62,14 @@
 #define SENS_MASK1    0x80U
 #define SENS_STREAM2  0x1044U
 #define SENS_MASK2    0x20U
+// qcom,msm_fastrpc_compute_cb12 (pd-type 2, the audio part fetches its loadable modules): iommus = <&apps_smmu 0x1005 0x80>, <&apps_smmu 0x1045 0x20>, dma-coherent
+// Entries of their own, but the sensor part's banks (same settings, no translation): Qualcomm's driver in Windows needs banks 10-14 for the video unit. With two
+// more taken here it refuses the whole unit (E046020D): no graphics, no video, no Bluetooth. One wider entry for both parts does not work either: the hypervisor
+// takes an entry only with exactly the stream and mask of the device tree, a write with mask 0x81 or 0x21 ends in an abort (both measured 2027-01-02)
+#define AUDIO_STREAM1 0x1005U
+#define AUDIO_MASK1   0x80U
+#define AUDIO_STREAM2 0x1045U
+#define AUDIO_MASK2   0x20U
 // Not translated, but marked: bits 5-7 report faults; bit 20 + 0xF in 16-19 = ordinary write-back memory, 2 in 22-23 = shared with the processors.
 // The device tree says "dma-coherent" for this card, Android gets the same through its page tables.
 #define SMMU_PASS     0x009F00E0U
@@ -298,13 +308,18 @@ CacheSetup (
   as in the phone's own HALIOMMUDxe (0x16e8 attach, 0x2098 domain of type 0), which does this for USB.
   Different from there: the accesses are marked as shared with the processors (SMMU_PASS), as the device tree asks
   (dma-coherent). Measured: this does not cure the firmware stop whalRxMpduPop, which has another cause.
+  Share: OWN_BANK, or the bank of another stream that this one uses as well; nothing of the bank is written then.
+  Returns the bank, NO_BANK if the stream has none.
 **/
+#define OWN_BANK  0xFFFFFFFEU
+#define NO_BANK   MAX_UINT32
 STATIC
-VOID
+UINT32
 AttachStream (
   IN UINT32  Stream,
   IN UINT32  Mask,
-  IN UINT64  NoteAt
+  IN UINT64  NoteAt,
+  IN UINT32  Share
   )
 {
   volatile SMMU_RESULT  *Note;
@@ -351,7 +366,11 @@ AttachStream (
     goto Done;
   }
 
-  for (Index = 0; Index < Banks; Index++) {
+  if (Share != OWN_BANK) {
+    Bank = (Share < Banks) ? Share : MAX_UINT32;                          // the other stream got none: this one gets none either
+  }
+
+  for (Index = 0; (Index < Banks) && (Share == OWN_BANK); Index++) {
     Value = SMMU_REG (Page + 4 * Index);                                  // CBAR
     Type  = (Value >> 16) & 3;
     if ((Type == 0) || (Type == 2) || ((Type == 1) && ((Value & 0xFF) == 0xFF))) {
@@ -365,19 +384,22 @@ AttachStream (
     goto Done;
   }
 
-  SMMU_REG (Page + 4 * Bank)          = (Value & 0xFFFC0F00) | 0x1F000;
-  SMMU_REG (Page + 0x800 + 4 * Bank) |= 1;                                // CBA2R: 64 bit registers
-  Base                    = (Page << (((Id1 >> 28) & 7) + 1)) + Page * Bank;
-  SMMU_REG (Base + 0x00)  = SMMU_PASS;                                    // SCTLR
-  SMMU_REG (Base + 0x20)  = 0;                                            // TTBR0
-  SMMU_REG (Base + 0x24)  = 0;
-  SMMU_REG (Base + 0x28)  = 0;                                            // TTBR1
-  SMMU_REG (Base + 0x2C)  = 0;
-  SMMU_REG (Base + 0x38)  = 0;                                            // MAIR0, MAIR1
-  SMMU_REG (Base + 0x3C)  = 0;
-  SMMU_REG (Base + 0x30)  = 0;                                            // TCR, TCR2
-  SMMU_REG (Base + 0x10)  = 0;
-  MemoryFence ();
+  Base = (Page << (((Id1 >> 28) & 7) + 1)) + Page * Bank;
+  if (Share == OWN_BANK) {
+    SMMU_REG (Page + 4 * Bank)          = (Value & 0xFFFC0F00) | 0x1F000;
+    SMMU_REG (Page + 0x800 + 4 * Bank) |= 1;                              // CBA2R: 64 bit registers
+    SMMU_REG (Base + 0x00)  = SMMU_PASS;                                  // SCTLR
+    SMMU_REG (Base + 0x20)  = 0;                                          // TTBR0
+    SMMU_REG (Base + 0x24)  = 0;
+    SMMU_REG (Base + 0x28)  = 0;                                          // TTBR1
+    SMMU_REG (Base + 0x2C)  = 0;
+    SMMU_REG (Base + 0x38)  = 0;                                          // MAIR0, MAIR1
+    SMMU_REG (Base + 0x3C)  = 0;
+    SMMU_REG (Base + 0x30)  = 0;                                          // TCR, TCR2
+    SMMU_REG (Base + 0x10)  = 0;
+    MemoryFence ();
+  }
+
   SMMU_REG (SMMU_SMR (Entry))  = BIT31 | (Mask << 16) | Stream;
   SMMU_REG (SMMU_S2CR (Entry)) = Bank;
   MemoryFence ();
@@ -392,7 +414,9 @@ Done:
   Note->Bank  = Bank;
   WriteBackDataCacheRange ((VOID *)Note, sizeof (*Note));
   DEBUG ((DEBUG_WARN, "F6Adsp: stream %x, result %u, entry %u, bank %u\n", Stream, Note->Result, Entry, Bank));
+  return (Note->Result <= 1) ? Bank : NO_BANK;
 }
+
 STATIC
 BOOLEAN
 PinAccess (
@@ -527,6 +551,10 @@ StartAdsp (
  #ifdef F6_WPSS
   volatile ADSP_RESULT  *Wpss;
  #endif
+ #ifdef F6_SENS
+  UINT32                Bank1;
+  UINT32                Bank2;
+ #endif
 
   gBS->CloseEvent (Event);                // once, also when a boot option fails and the next one is tried
 
@@ -562,13 +590,15 @@ StartAdsp (
   Wpss               = (volatile ADSP_RESULT *)(UINTN)WPSS_BASE;
   Wpss->MicroSeconds = 0;
   Wpss->Step         = Result->Step;      // below 3: no loader or no modem_a, nothing was tried
-  AttachStream (WIFI_STREAM, WIFI_MASK, SMMU_NOTE);
+  AttachStream (WIFI_STREAM, WIFI_MASK, SMMU_NOTE, OWN_BANK);
  #ifdef F6_SOUND
-  AttachStream (SOUND_STREAM1, SOUND_MASK1, SOUND_NOTE1);
-  AttachStream (SOUND_STREAM2, SOUND_MASK2, SOUND_NOTE2);
+  AttachStream (SOUND_STREAM1, SOUND_MASK1, SOUND_NOTE1, OWN_BANK);
+  AttachStream (SOUND_STREAM2, SOUND_MASK2, SOUND_NOTE2, OWN_BANK);
 #ifdef F6_SENS
-  AttachStream (SENS_STREAM1, SENS_MASK1, SENS_NOTE1);
-  AttachStream (SENS_STREAM2, SENS_MASK2, SENS_NOTE2);
+  Bank1 = AttachStream (SENS_STREAM1, SENS_MASK1, SENS_NOTE1, OWN_BANK);
+  Bank2 = AttachStream (SENS_STREAM2, SENS_MASK2, SENS_NOTE2, OWN_BANK);
+  AttachStream (AUDIO_STREAM1, AUDIO_MASK1, AUDIO_NOTE1, Bank1);
+  AttachStream (AUDIO_STREAM2, AUDIO_MASK2, AUDIO_NOTE2, Bank2);
 #endif
  #endif
   Wpss->ClockPin = SleepClockOn () ? 1 : 0;      // not inside DEBUG: a release build leaves that out

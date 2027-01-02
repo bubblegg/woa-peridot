@@ -3,6 +3,8 @@
  *   Windows' sound engine -> buffer in memory -> audio processor (AudioReach through qcglink's channel "adsp_apps") -> converter to 96 kHz
  *   -> speaker line (TDM) -> two amplifiers Awinic AW88261, tuned with Xiaomi's own file aw882xx_acf.bin.
  *
+ *   two microphones -> chip WCD937x -> SoundWire -> receive filters (mic_hw.h) -> audio processor -> buffer in memory -> Windows
+ *
  * Rules learned on the phone:
  *   - the audio processor's hardware has to be requested before a graph is opened, and is never released: letting it go hangs the processor
  *     (and with it the charging) some seconds later. The cause is still open.
@@ -20,13 +22,21 @@
 
 extern "C" NTSYSAPI NTSTATUS NTAPI ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, PLARGE_INTEGER timeout);
 #define TAG 'dnS6'
-#define MEM_SIZE 0x40000u
+#define MEM_PLAY 0x40000u            /* the shared memory: what Windows plays, what it records, the blocks the audio processor fills */
+#define REC_AT 0x40000u
+#define REC_SIZE 0x30000u
+#define RING_AT 0x70000u
+#define LIST_AT 0x78000u             /* a parameter for the audio processor's list of modules */
+#define PIECE 0x800u                 /* one block: 10 ms are 1920 bytes */
+#define PIECES 8u
+#define MEM_SIZE 0x80000u
 #define RATE 48000u
 #define RX_MAX 4096u
 #define RX_BUFS 20u
-#define TX_SLOTS 12u
+#define TX_SLOTS 28u
 #define DEPTH 2u                  /* blocks given to the audio processor in advance */
 #define TOKEN_DATA 0x50000000u
+#define TOKEN_READ 0x60000000u
 #define DOWN_DEFAULT 2u
 #define REST_DEFAULT 3u
 #define HOT 85u                   /* C, the amplifier's own thermometer */
@@ -65,7 +75,7 @@ static const GUID GLINK_IF = { 0xdc424aec, 0x4d0f, 0x4a41, { 0x8e, 0xa6, 0xb3, 0
 
 typedef struct { volatile LONG busy; ULONG n; ULONG w[MSG_WORDS]; } slot_t;
 typedef struct { ULONG no; volatile ULONG* r; ULONG was_c, was_io; } pin_t;
-typedef struct { ULONG addr, rst; tune_t tune; BOOLEAN tuned, on, failed, low; ULONG base, vol; } amp_t; /* base = its volume register in Xiaomi's values, vol = steps of 1/8 dB in it now */
+typedef struct { ULONG addr, rst; tune_t tune[2]; ULONG way; BOOLEAN tuned, on, failed, low; ULONG base, vol; } amp_t; /* base = its volume register in Xiaomi's values, vol = steps of 1/8 dB in it now */
 
 /* what the stream is doing. Under g_hw (mutex) except the part marked "spin" */
 typedef struct {
@@ -80,24 +90,46 @@ typedef struct {
     ULONG count, dry;              /* blocks played, how often nothing was waiting, and the longest time between two */
     PKEVENT ev[4];
 } stream_t;
+/* the recording. The audio processor fills blocks of its own; on_rx copies them into Windows' buffer one after the other */
+typedef struct {
+    KSSTATE want;
+    BOOLEAN used, on;
+    ULONG size, part;              /* Windows' buffer, and how much of it is one message */
+    volatile LONG give;            /* bit = this block waits to be given to the audio processor */
+    KSPIN_LOCK lock;               /* spin: */
+    BOOLEAN run;
+    ULONGLONG at, t_last, gap;
+    ULONG count, peak[2];
+    PKEVENT ev[4];
+} rec_t;
 
 static PDRIVER_OBJECT g_drv;
 static PDRIVER_UNLOAD g_pc_unload;
 static KMUTEX g_hw;                /* all commands, the amplifiers and the stream's state changes */
 static stream_t g_s;
+static rec_t g_c;
+static BOOLEAN g_line;              /* the speaker line runs */
+enum { LOUD, EAR };                  /* the two ways of an amplifier: loudspeaker, upper speaker as an earpiece */
+static ULONG* g_ultra;               /* Xiaomi's ultrasound path (ultra.bin); NULL = this phone has none */
+static BOOLEAN g_us_on, g_us_listed, g_us_try;      /* try: report near and far in turns, to test the way through Windows */
+static ULONG g_us_open;              /* how many of its graphs are open */
+static ULONGLONG g_us_tried;
+static volatile LONG g_us_want, g_near, g_near_said; /* somebody wants it; 0 unknown, 1 near, 2 far */
+static PCALLBACK_OBJECT g_us_cb;     /* \Callback\F6Proximity, between this driver and f6sns: 1 = wanted (0/1), 2 = near (1), far (2), not known (0), 3 = this driver can do it (0/1), 4 = can anybody? */
+static PVOID g_us_reg;
 static glink_if_t g_if;
 static PFILE_OBJECT g_file;
 static PVOID g_h;
 static ULONG g_priv;
 static volatile LONG g_state, g_extra; /* channel: 0 none, 1 waiting, 2 open, 3 closed by us, 4 left by the other side */
 static KSPIN_LOCK g_ans_lock;
-static KEVENT g_ans_ev, g_work_ev, g_stop_ev;
+static KEVENT g_ans_ev, g_work_ev, g_stop_ev, g_never;
 static ULONG g_ans_token, g_ans_n, g_ans[64];
 static ULONG g_token = 0x100;
 static slot_t* g_tx;
 static UCHAR* g_mem;
 static ULONG g_handle;
-static BOOLEAN g_voted, g_clock, g_opened, g_d0 = TRUE, g_deep, g_mem_lent, g_started, g_stuck;
+static BOOLEAN g_voted, g_clock, g_opened, g_rec_open, g_line_open, g_d0 = TRUE, g_deep, g_mem_lent, g_started, g_stuck;
 static volatile LONG g_away;        /* the whole system is going down (hibernation, Fast Startup): the channel is closed until everything is back */
 static PVOID g_pow_cb;
 static PVOID g_thread;
@@ -173,6 +205,33 @@ static VOID on_rx(PVOID h, const VOID* priv, const VOID* pkt, const VOID* p, SIZ
         }
         KeReleaseSpinLock(&g_s.lock, q);
         if (mine) KeSetEvent(&g_work_ev, IO_SOUND_INCREMENT, FALSE);
+    } else if (n >= 44 && w[5] == MSG_EVENT) {
+        if (w[6] == EV_NEAR && g_us_on && (w[10] == 1 || w[10] == 2)) { InterlockedExchange(&g_near, (LONG)w[10]); KeSetEvent(&g_work_ev, IO_NO_INCREMENT, FALSE); }
+    } else if (n >= 44 && w[5] == RSP_READ) {
+        ULONG no = (w[7] - (ULONG)MmGetPhysicalAddress(g_mem).LowPart - RING_AT) / PIECE, size = min(w[10], PIECE) & ~3u, i;
+        if (no < PIECES && g_c.on) {
+            KeAcquireSpinLock(&g_c.lock, &q);
+            if (g_c.run && g_c.size && size) {
+                const SHORT* from = (const SHORT*)(g_mem + RING_AT + no * PIECE);
+                ULONG at = (ULONG)(g_c.at % g_c.size), part = (ULONG)(g_c.at / g_c.part);
+                ULONGLONG now = KeQueryInterruptTime();
+                for (i = 0; i < size / 4; i++) {
+                    LONG l = from[2 * i] < 0 ? -from[2 * i] : from[2 * i], r = from[2 * i + 1] < 0 ? -from[2 * i + 1] : from[2 * i + 1];
+                    if ((ULONG)l > g_c.peak[0]) g_c.peak[0] = (ULONG)l;
+                    if ((ULONG)r > g_c.peak[1]) g_c.peak[1] = (ULONG)r;
+                    *(ULONG*)(g_mem + REC_AT + at) = *(const ULONG*)(from + 2 * i);
+                    at += 4;
+                    if (at >= g_c.size) at = 0;
+                }
+                g_c.at += size;
+                if (g_c.count++ && now - g_c.t_last > g_c.gap) g_c.gap = now - g_c.t_last;
+                g_c.t_last = now;
+                if ((ULONG)(g_c.at / g_c.part) != part) for (i = 0; i < ARRAYSIZE(g_c.ev); i++) if (g_c.ev[i]) KeSetEvent(g_c.ev[i], IO_SOUND_INCREMENT, FALSE);
+            }
+            KeReleaseSpinLock(&g_c.lock, q);
+            InterlockedOr(&g_c.give, 1 << no);
+            KeSetEvent(&g_work_ev, IO_SOUND_INCREMENT, FALSE);
+        }
     } else if (n >= 24) {
         KeAcquireSpinLock(&g_ans_lock, &q);
         if (g_ans_token && w[4] == g_ans_token) {
@@ -227,13 +286,35 @@ static BOOLEAN send(const words_t* m)
     }
     return FALSE;
 }
+/* waits for something while the blocks of playing and recording go on: whoever holds g_hw must not let them run dry */
+static VOID feed(VOID);
+static VOID rec_feed(VOID);
+static BOOLEAN serve(PKEVENT e, ULONG ms)
+{
+    PVOID o[2] = { e, &g_work_ev };
+    ULONGLONG end = KeQueryInterruptTime() + 10000ULL * ms, now;
+    BOOLEAN worked = FALSE, got = FALSE;
+    while ((now = KeQueryInterruptTime()) < end) {
+        LARGE_INTEGER d;
+        NTSTATUS st;
+        d.QuadPart = -(LONGLONG)(end - now);
+        st = KeWaitForMultipleObjects(2, o, WaitAny, Executive, KernelMode, FALSE, &d, NULL);
+        if (st == STATUS_WAIT_0) { got = TRUE; break; }
+        if (st != STATUS_WAIT_1) break;
+        worked = TRUE;
+        feed();
+        rec_feed();
+    }
+    if (worked) KeSetEvent(&g_work_ev, IO_NO_INCREMENT, FALSE);                      /* the thread has more to do with it than this */
+    return got;
+}
+static VOID hold(ULONG ms) { if (ms < 5) wait_ms(ms); else (VOID)serve(&g_never, ms); }
+
 /* the message in g_m as a command; the answer is in g_ans */
 static BOOLEAN ask(ULONG ms, BOOLEAN command)
 {
-    LARGE_INTEGER d;
     KIRQL q;
-    NTSTATUS st;
-    d.QuadPart = -10000LL * ms;
+    BOOLEAN got;
     if (++g_token >= TOKEN_DATA) g_token = 0x100;
     if (!msg_end(&g_m, g_token, command)) return FALSE;
     KeAcquireSpinLock(&g_ans_lock, &q);
@@ -241,11 +322,11 @@ static BOOLEAN ask(ULONG ms, BOOLEAN command)
     g_ans_n = 0;
     g_ans_token = g_token;
     KeReleaseSpinLock(&g_ans_lock, q);
-    st = send(&g_m) ? KeWaitForSingleObject(&g_ans_ev, Executive, KernelMode, FALSE, &d) : STATUS_UNSUCCESSFUL;
+    got = send(&g_m) && serve(&g_ans_ev, ms);
     KeAcquireSpinLock(&g_ans_lock, &q);
     g_ans_token = 0;
     KeReleaseSpinLock(&g_ans_lock, q);
-    return st == STATUS_SUCCESS && g_ans_n >= 6;
+    return got && g_ans_n >= 6;
 }
 static BOOLEAN ask_ok(PCSTR what)
 {
@@ -319,12 +400,13 @@ static BOOLEAN channel_open(VOID)
     for (i = 0; i < RX_BUFS; i++) if (g_if.queue_rx_intent(g_h, &g_priv, RX_MAX)) break;
     return TRUE;
 }
+static VOID forget(VOID);
 /* channel, sound part ready, hardware requested, memory shared */
 static BOOLEAN dsp_ready(VOID)
 {
     ULONG i;
     if (g_away) return FALSE;
-    if (g_state != 2) { g_voted = FALSE; g_handle = 0; g_opened = g_clock = FALSE; if (!channel_open()) return FALSE; }
+    if (g_state != 2) { forget(); if (!channel_open()) return FALSE; }
     if (!g_voted) {
         for (i = 0;; i++) {
             msg_begin(&g_m, PORT_APM, PORT_APM, OP_SPF_STATE, 0);
@@ -436,6 +518,7 @@ static VOID amps_reset(VOID)
 static ULONG amp_want(const amp_t* a)
 {
     ULONG v;
+    if (a->way == EAR) return 0;                                                     /* only ultrasound: Xiaomi's level */
     if (g_mute) return VOL_SILENT;
     v = 8 * g_down + vol_from_windows(g_vol[a - g_amp]);
     return min(v, VOL_SILENT);
@@ -457,19 +540,22 @@ static BOOLEAN amps_volume(VOID)
     }
     return more;
 }
-static BOOLEAN amp_tune(amp_t* a)
+static BOOLEAN amp_tune(amp_t* a, ULONG way)
 {
+    const tune_t* t = &a->tune[way];
     ULONG i, v, id = 0, h4, l4, h3, l3, bad = 0, vol = 0;
-    if (a->tuned) return TRUE;
-    if (!a->tune.n) return FALSE;
-    pin_out(2, FALSE);                                                               /* speaker switch: 0 = speaker, 1 = earpiece */
+    if (a->tuned && a->way == way) return TRUE;
+    if (!t->n) return FALSE;
+    a->tuned = FALSE;
+    a->way = way;
+    pin_out(2, way == EAR);                                                              /* speaker switch: 0 = speaker, 1 = earpiece */
     pin_out(a->rst, FALSE); wait_ms(2); pin_out(a->rst, TRUE); wait_ms(5);
     if (!amp_rd(a, 0, &id) || id != 0x2113) { say("amplifier %02X: wrong answer %04X", a->addr, id); goto fail; }
     if (!amp_wr(a, 0, 0x55AA)) goto fail;
     wait_ms(2);
-    for (i = 0; i < a->tune.n; i++) {
-        ULONG r = a->tune.reg[i];
-        v = a->tune.val[i];
+    for (i = 0; i < t->n; i++) {
+        ULONG r = t->reg[i];
+        v = t->val[i];
         if (r == 0x50) continue;                                                     /* the chip's own calibration, below */
         if (r == 0x04) { ULONG now; if (!amp_rd(a, 4, &now)) goto fail; v |= (now & 0x0103) | 0x4000; } /* stays off and muted */
         if (r == 0x05) { a->base = v; a->vol = VOL_SILENT; vol = v = vol_reg(v, VOL_SILENT); }  /* silent until it is switched on */
@@ -482,15 +568,15 @@ static BOOLEAN amp_tune(amp_t* a)
         if (!amp_bits(a, 0x62, 0x1000, 0x1000) || !amp_bits(a, 0x64, 7, 4) || !amp_bits(a, 0x65, 3, 2) || !amp_bits(a, 0x66, 0xC000, 0x8000) ||
             !amp_bits(a, 0x67, 8, 0) || !amp_bits(a, 0x68, 0x380, 0x100)) goto fail;
     }
-    for (i = 0; i < a->tune.n; i++) {
-        ULONG r = a->tune.reg[i];
+    for (i = 0; i < t->n; i++) {
+        ULONG r = t->reg[i];
         if (r != 0x05 && r != 0x06 && r != 0x07 && r != 0x54 && r != 0x55 && r != 0x60 && r != 0x61) continue;
-        if (!amp_rd(a, r, &v) || v != (r == 0x05 ? vol : a->tune.val[i])) bad++;
+        if (!amp_rd(a, r, &v) || v != (r == 0x05 ? vol : t->val[i])) bad++;
     }
     if (bad) { say("amplifier %02X: %u values not taken", a->addr, bad); goto fail; }
     a->tuned = TRUE;
     a->low = FALSE;
-    say("amplifier %02X: tuned", a->addr);
+    say("amplifier %02X: tuned%s", a->addr, way == EAR ? " as earpiece" : "");
     return TRUE;
 fail:
     pin_out(a->rst, FALSE);
@@ -498,10 +584,10 @@ fail:
     return FALSE;
 }
 /* the line's clock has to run */
-static BOOLEAN amp_on(amp_t* a)
+static BOOLEAN amp_on(amp_t* a, ULONG way)
 {
     ULONG i, st = 0;
-    if (a->failed || !amp_tune(a)) return FALSE;
+    if (a->failed || !amp_tune(a, way)) return FALSE;
     if (!amp_bits(a, 4, 1, 0)) goto fail;
     for (i = 0; i < 15; i++) { wait_ms(2); if (amp_rd(a, 1, &st) && (st & 0x11) == 0x11) break; }
     if ((st & 0x11) != 0x11) { say("amplifier %02X: no clock, state %04X", a->addr, st); goto fail; }
@@ -544,6 +630,9 @@ static VOID amps_watch(VOID)
     t = KeQueryInterruptTime() - t;
     if (t > g_bus) g_bus = (ULONG)t;
 }
+#include "mic_hw.h"
+#include "power.h"
+
 /* ------------------------------------------------ the stream ------------------------------------------------ */
 static VOID line_pins(BOOLEAN on)
 {   /* sound pins 6..9 as Android sets them (lpi_config_set): second function, 8 mA, no pull, output */
@@ -557,7 +646,7 @@ static VOID line_pins(BOOLEAN on)
 static VOID dsp_rest(VOID)
 {
     ULONG i, r[2] = { 0, 0 };
-    if (!g_voted || g_s.on || g_state != 2) return;
+    if (!g_voted || g_s.on || g_c.on || g_us_on || g_line || g_mic_up || g_state != 2) return;
     if (g_lpi_was[0][0]) line_pins(FALSE);                                           /* first: their registers are part of that hardware */
     for (i = 2; i >= 1; i--) {
         msg_hw(&g_m, OP_HW_RELEASE, i);
@@ -565,6 +654,41 @@ static VOID dsp_rest(VOID)
     }
     g_voted = FALSE;
     say("sound hardware let go: 2 %s, 1 %s", r[1] ? "NOT" : "ok", r[0] ? "NOT" : "ok");
+}
+static VOID us_way(VOID);
+/* the speaker line: pins, clock, its graph. It stays as long as somebody needs it */
+static VOID line_off(VOID)
+{
+    if (g_line_open) {
+        msg_graph_op(&g_m, ID_LINE, OP_GRAPH_STOP); (VOID)ask_ok("line stop");
+        msg_graph_op(&g_m, ID_LINE, OP_GRAPH_CLOSE); (VOID)ask_ok("line close");
+        g_line_open = FALSE;
+    }
+    if (g_clock) { msg_clock(&g_m, 0); if (!ask(4000, TRUE)) say("line clock off: no answer"); g_clock = FALSE; }
+    g_line = FALSE;
+}
+static BOOLEAN line_on(VOID)
+{
+    ULONG i;
+    if (g_line) return TRUE;
+    if (!g_lpi_was[0][0]) for (i = 0; i < 4; i++) { g_lpi_was[i][0] = READ_REGISTER_ULONG(g_lpi[i]); g_lpi_was[i][1] = READ_REGISTER_ULONG(g_lpi[i] + 1); }
+    line_pins(TRUE);
+    msg_clock(&g_m, 1);
+    if (!ask(4000, TRUE) || g_ans[5] != RSP_HW_REQUEST) { say("the line's clock is not given"); return FALSE; }
+    g_clock = TRUE;
+    msg_line(&g_m);
+    if (!ask_ok("line open")) goto fail;
+    g_line_open = TRUE;
+    for (i = 0; msg_line_setting(&g_m, i); i++) if (!ask_ok("line setting")) { say("line setting %u", i); goto fail; }
+    msg_graph_op(&g_m, ID_LINE, OP_GRAPH_PREPARE);
+    if (!ask_ok("line prepare")) goto fail;
+    msg_graph_op(&g_m, ID_LINE, OP_GRAPH_START);
+    if (!ask_ok("line start")) goto fail;
+    g_line = TRUE;
+    return TRUE;
+fail:
+    line_off();
+    return FALSE;
 }
 static VOID stream_off(VOID)
 {
@@ -575,11 +699,12 @@ static VOID stream_off(VOID)
     KeReleaseSpinLock(&g_s.lock, q);
     for (i = 0; i < 2; i++) amp_off(&g_amp[i]);
     if (g_opened) {
-        msg_graph_op(&g_m, OP_GRAPH_STOP); (VOID)ask_ok("stop");
-        msg_graph_op(&g_m, OP_GRAPH_CLOSE); (VOID)ask_ok("close");
+        msg_graph_op(&g_m, ID_GRAPH, OP_GRAPH_STOP); (VOID)ask_ok("stop");
+        msg_graph_op(&g_m, ID_GRAPH, OP_GRAPH_CLOSE); (VOID)ask_ok("close");
         g_opened = FALSE;
     }
-    if (g_clock) { msg_clock(&g_m, 0); if (!ask(4000, TRUE)) say("line clock off: no answer"); g_clock = FALSE; }
+    if (!g_us_on) line_off();
+    else if (g_state == 2 && g_voted) { g_amp[0].failed = FALSE; (VOID)amp_on(&g_amp[0], EAR); us_way(); }
     KeAcquireSpinLock(&g_s.lock, &q);
     g_s.epoch++;                                                                     /* what still comes back belongs to the old one */
     g_s.back = g_s.sent;
@@ -595,21 +720,19 @@ static BOOLEAN stream_on(VOID)
 {
     ULONGLONG t0 = KeQueryInterruptTime();
     ULONG i, n = 0;
-    if (!dsp_ready()) return FALSE;
-    if (!g_lpi_was[0][0]) for (i = 0; i < 4; i++) { g_lpi_was[i][0] = READ_REGISTER_ULONG(g_lpi[i]); g_lpi_was[i][1] = READ_REGISTER_ULONG(g_lpi[i] + 1); }
-    line_pins(TRUE);
-    msg_clock(&g_m, 1);
-    if (!ask(4000, TRUE) || g_ans[5] != RSP_HW_REQUEST) { say("the line's clock is not given"); return FALSE; }
-    g_clock = TRUE;
+    if (!dsp_ready() || !line_on()) return FALSE;
     msg_graph(&g_m);
     if (!ask_ok("open")) goto fail;
     g_opened = TRUE;
     for (i = 0; msg_setting(&g_m, i, RATE, g_s.bits); i++) if (!ask_ok("setting")) { say("setting %u", i); goto fail; }
-    msg_graph_op(&g_m, OP_GRAPH_PREPARE);
+    msg_join(&g_m, ID_MFC, 1, ID_MIX, MIX_SOUND);
+    if (!ask_ok("link to the line")) goto fail;
+    msg_graph_op(&g_m, ID_GRAPH, OP_GRAPH_PREPARE);
     if (!ask_ok("prepare")) goto fail;
-    msg_graph_op(&g_m, OP_GRAPH_START);
+    msg_graph_op(&g_m, ID_GRAPH, OP_GRAPH_START);
     if (!ask_ok("start")) goto fail;
-    for (i = 0; i < 2; i++) { g_amp[i].failed = FALSE; n += amp_on(&g_amp[i]); }
+    for (i = 0; i < 2; i++) { g_amp[i].failed = FALSE; if (g_amp[i].way != LOUD) amp_off(&g_amp[i]); n += amp_on(&g_amp[i], LOUD); }
+    us_way();
     g_s.on = TRUE;
     say("on: %u bit, %u amplifiers, %u ms", g_s.bits, n, (ULONG)((KeQueryInterruptTime() - t0) / 10000));
     if (n) return TRUE;
@@ -638,6 +761,183 @@ static VOID feed(VOID)
             return; /* the thread comes back */
         }
     }
+}
+/* ------------------------------------------------ recording ------------------------------------------------ */
+static ULONGLONG mem_at(ULONG off) { return ((ULONGLONG)MmGetPhysicalAddress(g_mem).QuadPart | (1ULL << 32)) + off; }
+static VOID rec_feed(VOID)
+{
+    ULONG i;
+    if (!g_c.on) return;
+    for (i = 0; i < PIECES; i++) {
+        if (!(InterlockedAnd(&g_c.give, ~(1L << i)) & (1L << i))) continue;
+        msg_read(&g_m, mem_at(RING_AT + i * PIECE), g_handle, PIECE);
+        (VOID)msg_end(&g_m, TOKEN_READ | i, 0);
+        if (!send(&g_m)) { InterlockedOr(&g_c.give, 1L << i); return; }              /* the thread comes back */
+    }
+}
+static VOID rec_off(VOID)
+{
+    KIRQL q;
+    KeAcquireSpinLock(&g_c.lock, &q);
+    g_c.run = FALSE;
+    KeReleaseSpinLock(&g_c.lock, q);
+    if (g_rec_open) {
+        msg_graph_op(&g_m, ID_REC, OP_GRAPH_STOP); (VOID)ask_ok("recording stop");
+        msg_graph_op(&g_m, ID_REC, OP_GRAPH_CLOSE); (VOID)ask_ok("recording close");
+        g_rec_open = FALSE;
+    }
+    (VOID)mics(g_mic & ~MIC_REC);
+    if (g_c.on) say("recording off: %u blocks, longest time between two %u us, highest level %u %u of 32768", g_c.count, (ULONG)(g_c.gap / 10), g_c.peak[0], g_c.peak[1]);
+    g_c.count = g_c.peak[0] = g_c.peak[1] = 0; g_c.gap = 0;
+    g_c.on = FALSE;
+    g_quiet = KeQueryInterruptTime();
+}
+static BOOLEAN rec_on(VOID)
+{
+    ULONGLONG t0 = KeQueryInterruptTime();
+    ULONG i;
+    if (!dsp_ready()) return FALSE;
+    if (!mics(g_mic | MIC_REC)) { say("the microphones do not come up"); goto fail; }
+    msg_rec(&g_m);
+    if (!ask_ok("recording open")) goto fail;
+    g_rec_open = TRUE;
+    for (i = 0; msg_rec_setting(&g_m, i); i++) {
+        if (i == REC_MAY_FAIL) { (VOID)ask(4000, TRUE); continue; }
+        if (!ask_ok("recording setting")) { say("recording setting %u", i); goto fail; }
+    }
+    msg_graph_op(&g_m, ID_REC, OP_GRAPH_PREPARE);
+    if (!ask_ok("recording prepare")) goto fail;
+    msg_graph_op(&g_m, ID_REC, OP_GRAPH_START);
+    if (!ask_ok("recording start")) goto fail;
+    g_c.give = (1 << PIECES) - 1;
+    g_c.on = TRUE;
+    rec_feed();
+    say("recording on: %u ms", (ULONG)((KeQueryInterruptTime() - t0) / 10000));
+    return TRUE;
+fail:
+    rec_off();
+    return FALSE;
+}
+static NTSTATUS rec_apply(VOID)
+{
+    KIRQL q;
+    BOOLEAN want_on = g_d0 && !g_away && g_c.used && g_c.want >= KSSTATE_ACQUIRE;
+    if (g_c.on && !want_on) rec_off();
+    if (!g_c.on && want_on && !rec_on()) return STATUS_DEVICE_NOT_READY;
+    KeAcquireSpinLock(&g_c.lock, &q);
+    if (g_c.on && g_c.want == KSSTATE_RUN && g_c.size) { if (!g_c.run) { g_c.run = TRUE; g_c.t_last = KeQueryInterruptTime(); } }
+    else g_c.run = FALSE;
+    if (g_c.want == KSSTATE_STOP) g_c.at = 0;
+    KeReleaseSpinLock(&g_c.lock, q);
+    return STATUS_SUCCESS;
+}
+/* ------------------------------------------------ ultrasound: is something close to the upper edge? ------------------------------------------------
+ * Xiaomi's way (Elliptic Labs): the upper speaker plays at 27 kHz, the upper microphone hears the echo, two modules in the audio processor compare. The
+ * modules come from the phone's own Android (f6rpc hands the files over), the path and its values from Xiaomi's calibration file */
+/* the listening module has to know when the sound goes to another place; it starts with the earpiece */
+static VOID us_way(VOID)
+{
+    unsigned int v = g_amp[0].way == LOUD ? 0xA3000001u : 0xA3000000u;
+    if (!g_us_on || !g_ultra) return;
+    msg_par(&g_m, g_ultra[5], PAR_COMMAND, &v, 1);
+    (VOID)ask_ok("ultrasound way");
+}
+static BOOLEAN us_list(ULONG kind)
+{
+    ULONG i, at = ULTRA_HEAD;
+    for (i = 0; i < g_ultra[8]; i++) {
+        ULONG n = g_ultra[at + 1];
+        if (g_ultra[at] == kind) {
+            RtlCopyMemory(g_mem + LIST_AT, &g_ultra[at + 2], n);
+            msg_list(&g_m, kind == U_LOAD ? OP_LOAD : OP_UNLOAD, mem_at(LIST_AT), g_handle, n);
+            return ask(9000, FALSE) && is_ok((const unsigned int*)g_ans, g_ans_n);
+        }
+        at += 2 + n / 4;
+    }
+    return FALSE;
+}
+static VOID us_forget_list(VOID) { if (g_us_listed && g_state == 2 && g_handle) (VOID)us_list(U_UNLOAD); g_us_listed = FALSE; }
+static VOID us_off(VOID)
+{
+    ULONG i;
+    BOOLEAN was = g_us_on;
+    if (!g_s.on) amp_off(&g_amp[0]);
+    for (i = 3; i > 0; i--) if (g_us_open & (1 << (i - 1))) { msg_graph_op(&g_m, g_ultra[1 + i], OP_GRAPH_STOP); (VOID)ask(4000, TRUE); }
+    for (i = 3; i > 0; i--) if (g_us_open & (1 << (i - 1))) { msg_graph_op(&g_m, g_ultra[1 + i], OP_GRAPH_CLOSE); (VOID)ask_ok("ultrasound close"); }
+    g_us_open = 0;
+    g_us_on = FALSE;
+    if (!g_s.on) line_off();
+    (VOID)mics(g_mic & ~MIC_ULTRA);
+    InterlockedExchange(&g_near, 0);
+    g_quiet = KeQueryInterruptTime();
+    if (was) say("ultrasound off");
+}
+static ULONG near_setting(VOID);
+static BOOLEAN us_on(VOID)
+{
+    static const ULONG order[2] = { OP_GRAPH_PREPARE, OP_GRAPH_START };
+    ULONGLONG t0 = KeQueryInterruptTime();
+    ULONG i, k, at = ULTRA_HEAD, graph = 0;
+    if (!dsp_ready()) return FALSE;
+    if (!g_us_listed) {
+        (VOID)us_list(U_UNLOAD);                                                     /* left over from a driver before this one */
+        if (!us_list(U_LOAD)) { say("ultrasound: the modules are not taken (%08X %u)", g_ans_n >= 6 ? g_ans[5] : 0, g_ans_n >= 8 ? g_ans[7] : 0); return FALSE; }
+        g_us_listed = TRUE;
+    }
+    if (!line_on()) return FALSE;
+    if (!mics(g_mic | MIC_ULTRA)) { say("ultrasound: no microphone"); goto fail; }
+    for (i = 0; i < g_ultra[8]; i++) {
+        ULONG kind = g_ultra[at], n = g_ultra[at + 1] / 4;
+        if (kind == U_OPEN || kind == U_SET) {
+            msg_raw(&g_m, kind == U_OPEN ? OP_GRAPH_OPEN : OP_SET_CFG, (const unsigned int*)&g_ultra[at + 2], n);
+            if (!ask_ok("ultrasound")) { say("ultrasound: record %u", i); goto fail; }
+            if (kind == U_OPEN && graph < 3) {
+                g_us_open |= 1 << graph;                                             /* the first three open the three graphs, the rest are links */
+                if (graph++ == 0) { msg_join(&g_m, g_ultra[6], g_ultra[7], ID_MIX, MIX_ULTRA); if (!ask_ok("ultrasound link")) goto fail; }
+            }
+        }
+        at += 2 + n;
+    }
+    msg_tell(&g_m, g_ultra[5], EV_NEAR);
+    if (!ask_ok("ultrasound messages")) goto fail;
+    for (i = 0; i < 3; i++) { msg_graph_op(&g_m, g_ultra[2 + i], order[0]); if (!ask_ok("ultrasound prepare")) goto fail; }
+    if (!g_s.on) { g_amp[0].failed = FALSE; if (!amp_on(&g_amp[0], EAR)) goto fail; }
+    for (k = 0; k < 3; k++) { msg_graph_op(&g_m, g_ultra[2 + k], order[1]); if (!ask_ok("ultrasound start")) goto fail; }
+    g_us_on = TRUE;
+    g_us_try = near_setting() == 2;
+    if (g_amp[0].way == LOUD) us_way();
+    say("ultrasound on: %u ms", (ULONG)((KeQueryInterruptTime() - t0) / 10000));
+    return TRUE;
+fail:
+    us_off();
+    return FALSE;
+}
+static VOID us_apply(VOID)
+{
+    BOOLEAN want = g_d0 && !g_away && g_us_want && g_ultra;
+    if (g_us_on && !want) us_off();
+    if (!g_us_on && want && KeQueryInterruptTime() > g_us_tried) {
+        if (!us_on()) g_us_tried = KeQueryInterruptTime() + 100000000ULL;            /* again in 10 s */
+    }
+}
+/* f6sns says whether a program wants the sensor; it is told what was found */
+static CALLBACK_FUNCTION on_near;
+static VOID on_near(PVOID ctx, PVOID what, PVOID v)
+{
+    UNREFERENCED_PARAMETER(ctx);
+    if ((ULONG_PTR)what == 4 && g_started && g_ultra) ExNotifyCallback(g_us_cb, (PVOID)3, (PVOID)1);
+    if ((ULONG_PTR)what != 1) return;
+    g_us_tried = 0;
+    InterlockedExchange(&g_us_want, v != NULL);
+    KeSetEvent(&g_work_ev, IO_NO_INCREMENT, FALSE);
+}
+static VOID us_say(VOID)
+{
+    LONG v = g_us_try && g_us_on ? 1 + (LONG)(KeQueryInterruptTime() / 20000000ULL & 1) : g_near;
+    if (v == g_near_said) return;
+    g_near_said = v;
+    if (v) say("ultrasound: %s", v == 1 ? "near" : "far");
+    if (g_us_cb) ExNotifyCallback(g_us_cb, (PVOID)2, (PVOID)(ULONG_PTR)v);
 }
 /* for the log: how loud was the block that has just been played (Windows writes the next sound into it from now on) */
 static VOID look(VOID)
@@ -673,6 +973,17 @@ static NTSTATUS apply(VOID)
     feed();
     return STATUS_SUCCESS;
 }
+/* the audio processor was started anew: nothing of before counts */
+static VOID forget(VOID)
+{
+    g_voted = g_opened = g_clock = g_line = g_line_open = g_rec_open = FALSE;
+    g_handle = 0;
+    g_amp[0].tuned = g_amp[1].tuned = FALSE;
+    mic_forget();
+    g_us_on = g_us_listed = FALSE;
+    g_us_open = 0;
+    InterlockedExchange(&g_near, 0);
+}
 static VOID worker(PVOID ctx)
 {
     PVOID ev[2] = { &g_stop_ev, &g_work_ev };
@@ -688,20 +999,26 @@ static VOID worker(PVOID ctx)
         hw_lock();
         if (InterlockedCompareExchange(&g_away, 0, 2) == 2) {
             g_deep = FALSE;
-            g_voted = g_opened = g_clock = FALSE;
-            g_handle = 0;
-            g_amp[0].tuned = g_amp[1].tuned = FALSE;
+            forget();
             tried = 0;
             say("the system is back");
             (VOID)apply();
+            (VOID)rec_apply();
         }
+        us_apply();
+        us_say();
+        if (g_us_on && !g_s.on && now - watch > 450000ULL) { watch = now; amps_watch(); if (!g_amp[0].on) { us_off(); g_us_tried = now + 100000000ULL; } }
         if (g_s.on) {
             look();
             feed();
             if (amps_volume()) KeSetEvent(&g_work_ev, IO_NO_INCREMENT, FALSE);       /* goes on at once, after the blocks */
             if (now - watch > 450000ULL) { watch = now; amps_watch(); }
-            if (g_state != 2) { say("the audio processor has left"); amps_reset(); g_opened = g_clock = FALSE; stream_off(); }
-        } else if (g_d0 && !g_away && !g_handle && now - tried > 100000000ULL && KeQueryInterruptTime() > 200000000ULL) {
+        }
+        rec_feed();
+        mic_later();
+        if (g_state != 2 && (g_s.on || g_c.on || g_us_on)) { say("the audio processor has left"); amps_reset(); forget(); if (g_s.on) stream_off(); if (g_c.on) rec_off(); }
+        if (g_s.on || g_c.on || g_us_on) ;
+        else if (g_d0 && !g_away && !g_handle && now - tried > 100000000ULL && KeQueryInterruptTime() > 200000000ULL) {
             tried = now;                                                             /* every 10 s until it is there the first time */
             (VOID)dsp_ready();
         } else if (g_voted && g_rest && now > g_quiet && now - g_quiet > g_rest * 10000000ULL) dsp_rest();
@@ -751,11 +1068,43 @@ static NTSTATUS tune_load(VOID)
     if (!b) st = STATUS_INSUFFICIENT_RESOURCES;
     else {
         st = ZwReadFile(h, NULL, NULL, NULL, &io, b, 16384, &at, NULL);
-        if (NT_SUCCESS(st) && (!tune_read(b, (ULONG)io.Information, 0, &g_amp[0].tune) || !tune_read(b, (ULONG)io.Information, 1, &g_amp[1].tune))) st = STATUS_FILE_CORRUPT_ERROR;
+        if (NT_SUCCESS(st) && (!tune_read(b, (ULONG)io.Information, 0, "Music", &g_amp[0].tune[LOUD]) || !tune_read(b, (ULONG)io.Information, 1, "Music", &g_amp[1].tune[LOUD]) || !tune_read(b, (ULONG)io.Information, 0, "Receiver", &g_amp[0].tune[EAR]))) st = STATUS_FILE_CORRUPT_ERROR;
         ExFreePoolWithTag(b, TAG);
     }
     ZwClose(h);
     return st;
+}
+/* Xiaomi's ultrasound path; without the file (or with a wrong one) everything but the proximity works */
+static VOID ultra_load(VOID)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"ultra.bin");
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK io;
+    LARGE_INTEGER at = {};
+    HANDLE dir, h;
+    NTSTATUS st;
+    if (g_ultra || !NT_SUCCESS(IoGetDriverDirectory(g_drv, DriverDirectoryImage, 0, &dir))) return;
+    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, dir, NULL);
+    st = ZwOpenFile(&h, GENERIC_READ | SYNCHRONIZE, &oa, &io, FILE_SHARE_READ, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    ZwClose(dir);
+    if (!NT_SUCCESS(st)) return;
+    g_ultra = (ULONG*)ExAllocatePool2(POOL_FLAG_NON_PAGED, 8192, TAG);
+    if (g_ultra) {
+        st = ZwReadFile(h, NULL, NULL, NULL, &io, g_ultra, 8192, &at, NULL);
+        if (!NT_SUCCESS(st) || !ultra_ok((const unsigned int*)g_ultra, (ULONG)io.Information / 4)) { say("ultra.bin is not in order"); ExFreePoolWithTag(g_ultra, TAG); g_ultra = NULL; }
+    }
+    ZwClose(h);
+}
+static ULONG near_setting(VOID)
+{   /* for tests: 1 = the ultrasound always runs, 2 = near and far in turns */
+    RTL_QUERY_REGISTRY_TABLE t[2] = {};
+    ULONG v = 0;
+    t[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK;
+    t[0].Name = (PWSTR)L"Near";
+    t[0].EntryContext = &v;
+    t[0].DefaultType = (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_NONE;
+    (VOID)RtlQueryRegistryValues(RTL_REGISTRY_SERVICES, L"f6snd\\Parameters", t, NULL, NULL);
+    return v;
 }
 static VOID read_setting(VOID)
 {
@@ -771,6 +1120,7 @@ static VOID read_setting(VOID)
     t[0].Name = (PWSTR)L"Rest";
     (VOID)RtlQueryRegistryValues(RTL_REGISTRY_SERVICES, L"f6snd\\Parameters", t, NULL, NULL);
     g_rest = min(v, 3600);
+    if (near_setting() == 1) InterlockedExchange(&g_us_want, 1);
 }
 static VOID mem_back(VOID)
 {
@@ -793,6 +1143,9 @@ static VOID on_system(PVOID ctx, PVOID what, PVOID arg)
         hw_lock();
         if (g_started) {
             if (g_s.on) stream_off();
+            if (g_c.on) rec_off();
+            if (g_us_on) us_off();
+            us_forget_list();
             amps_reset();
             if (g_rest) dsp_rest();
             mem_back();
@@ -817,6 +1170,10 @@ static VOID hw_stop(VOID)
     }
     hw_lock();
     if (g_s.on) stream_off();
+    if (g_c.on) rec_off();
+    if (g_us_on) us_off();
+    us_say();
+    us_forget_list();
     if (g_started) {
         amps_reset();
         for (i = 0; i < ARRAYSIZE(g_pin); i++) { reg_w(g_pin[i].r + 1, g_pin[i].was_io & 2); reg_w(g_pin[i].r, g_pin[i].was_c); }
@@ -828,6 +1185,7 @@ static VOID hw_stop(VOID)
     hw_free();
     for (i = 0; i < ARRAYSIZE(g_pin); i++) if (g_pin[i].r) { MmUnmapIoSpace((PVOID)g_pin[i].r, 0x1000); g_pin[i].r = NULL; }
     for (i = 0; i < 4; i++) if (g_lpi[i]) { MmUnmapIoSpace((PVOID)g_lpi[i], 0x1000); g_lpi[i] = NULL; }
+    mic_unmap();
     if (g_file && !g_stuck) {
         if (g_if.head.InterfaceDereference) g_if.head.InterfaceDereference(g_if.head.Context);
         ObDereferenceObject(g_file);
@@ -857,6 +1215,7 @@ static NTSTATUS hw_start(VOID)
     st = tune_load();
     if (!NT_SUCCESS(st)) { say("not started: tuning file %08X", st); return st; }
     read_setting();
+    ultra_load();
     if (g_rest && !cache_there()) { g_rest = 0; say("this firmware has not set up the shared cache: the sound hardware is never let go"); }
     lo.QuadPart = 0; hi.QuadPart = 0xFFFFFFFF;
     if (!g_mem) g_mem = (UCHAR*)MmAllocateContiguousMemorySpecifyCache(MEM_SIZE, lo, hi, lo, MmCached);
@@ -869,13 +1228,15 @@ static NTSTATUS hw_start(VOID)
         g_pin[i].was_io = READ_REGISTER_ULONG(g_pin[i].r + 1);
     }
     for (i = 0; i < 4; i++) { g_lpi[i] = map(0x06E86000ULL + 0x1000 * i, 0x1000); if (!g_lpi[i]) return STATUS_INSUFFICIENT_RESOURCES; }
+    st = mic_map(map);
+    if (!NT_SUCCESS(st)) return st;
     KeClearEvent(&g_stop_ev);
     st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, worker, NULL);
     if (!NT_SUCCESS(st)) return st;
     st = ObReferenceObjectByHandle(th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, &g_thread, NULL);
     if (!NT_SUCCESS(st)) { KeSetEvent(&g_stop_ev, IO_NO_INCREMENT, FALSE); (VOID)ZwWaitForSingleObject(th, FALSE, NULL); g_thread = NULL; }
     ZwClose(th);
-    if (NT_SUCCESS(st)) { g_started = TRUE; say("---- started, %u + %u tuning values", g_amp[0].tune.n, g_amp[1].tune.n); }
+    if (NT_SUCCESS(st)) { g_started = TRUE; if (g_us_cb) ExNotifyCallback(g_us_cb, (PVOID)3, (PVOID)(ULONG_PTR)(g_ultra != NULL)); say("---- started, %u + %u tuning values", g_amp[0].tune[LOUD].n, g_amp[1].tune[LOUD].n); }
     return st;
 }
 
@@ -936,17 +1297,17 @@ public:
         ULONG ten_ms = g_s.bytes_s / 100, blocks, block, per = 0;
         PMDL m;
         if (!want || g_s.on) return STATUS_INVALID_PARAMETER;
-        want = min(want, MEM_SIZE);
+        want = min(want, MEM_PLAY);
         if (parts) { per = parts >= 2 ? 1 : 2; blocks = parts * per; }               /* with one message per round the buffer still goes in halves */
         else blocks = max(want / ten_ms, 2);
         if (blocks > 64) blocks = 64;
         block = (want / blocks + 63) & ~63u;
-        if (block * blocks > MEM_SIZE) block -= 64;
+        if (block * blocks > MEM_PLAY) block -= 64;
         if (block < 192) return STATUS_INVALID_PARAMETER;                            /* 1 ms of 16 bit stereo */
         m = IoAllocateMdl(g_mem, block * blocks, FALSE, FALSE, NULL);
         if (!m) return STATUS_INSUFFICIENT_RESOURCES;
         MmBuildMdlForNonPagedPool(m);
-        RtlZeroMemory(g_mem, MEM_SIZE);
+        RtlZeroMemory(g_mem, MEM_PLAY);
         hw_lock();
         g_s.block = block; g_s.blocks = blocks; g_s.size = block * blocks; g_s.per_event = per;
         g_s.sent = g_s.back = g_s.last = 0;
@@ -995,6 +1356,98 @@ public:
     STDMETHODIMP_(NTSTATUS) GetClockRegister(KSRTAUDIO_HWREGISTER*) { return STATUS_NOT_SUPPORTED; }
 };
 
+/* the same for recording */
+class Rec : public IMiniportWaveRTStreamNotification {
+public:
+    NO_COPY_COUNT(Rec)
+    VOID gone()
+    {
+        hw_lock();
+        g_c.want = KSSTATE_STOP;
+        (VOID)rec_apply();
+        g_c.used = FALSE;
+        hw_free();
+    }
+    STDMETHODIMP_(NTSTATUS) QueryInterface(REFIID iid, PVOID* out)
+    {
+        if (IsEqualGUIDAligned(iid, IID_IUnknown)) *out = PVOID(PUNKNOWN(PMINIPORTWAVERTSTREAM(this)));
+        else if (IsEqualGUIDAligned(iid, IID_IMiniportWaveRTStream)) *out = PVOID(PMINIPORTWAVERTSTREAM(this));
+        else if (IsEqualGUIDAligned(iid, IID_IMiniportWaveRTStreamNotification)) *out = PVOID(static_cast<IMiniportWaveRTStreamNotification*>(this));
+        else { *out = NULL; return STATUS_INVALID_PARAMETER; }
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+    STDMETHODIMP_(NTSTATUS) SetFormat(PKSDATAFORMAT) { return STATUS_NOT_SUPPORTED; }
+    STDMETHODIMP_(NTSTATUS) SetState(KSSTATE state)
+    {
+        NTSTATUS st;
+        hw_lock();
+        g_c.want = state;
+        st = rec_apply();
+        hw_free();
+        return state == KSSTATE_STOP ? STATUS_SUCCESS : st;
+    }
+    STDMETHODIMP_(NTSTATUS) GetPosition(PKSAUDIO_POSITION p)
+    {
+        KIRQL q;
+        KeAcquireSpinLock(&g_c.lock, &q);
+        p->PlayOffset = p->WriteOffset = g_c.size ? g_c.at % g_c.size : 0;
+        KeReleaseSpinLock(&g_c.lock, q);
+        return STATUS_SUCCESS;
+    }
+    NTSTATUS buffer(ULONG parts, ULONG want, PMDL* mdl, ULONG* actual, ULONG* offset, MEMORY_CACHING_TYPE* cache)
+    {
+        PMDL m;
+        KIRQL q;
+        ULONG n = max(parts, 1);
+        if (!want || g_c.on) return STATUS_INVALID_PARAMETER;
+        want = min(max(want, 2 * 1920u), REC_SIZE) / (4 * n) * (4 * n);
+        m = IoAllocateMdl(g_mem + REC_AT, want, FALSE, FALSE, NULL);
+        if (!m) return STATUS_INSUFFICIENT_RESOURCES;
+        MmBuildMdlForNonPagedPool(m);
+        RtlZeroMemory(g_mem + REC_AT, REC_SIZE);
+        KeAcquireSpinLock(&g_c.lock, &q);
+        g_c.size = want; g_c.part = want / n; g_c.at = 0;
+        KeReleaseSpinLock(&g_c.lock, q);
+        *mdl = m; *actual = want; *offset = 0; *cache = MmCached;
+        say("recording buffer: %u bytes, %u parts", want, parts);
+        return STATUS_SUCCESS;
+    }
+    VOID unbuffer(PMDL mdl)
+    {
+        KIRQL q;
+        hw_lock();
+        if (g_c.on) rec_off();
+        KeAcquireSpinLock(&g_c.lock, &q);
+        g_c.size = 0;
+        KeReleaseSpinLock(&g_c.lock, q);
+        hw_free();
+        if (mdl) IoFreeMdl(mdl);
+    }
+    STDMETHODIMP_(NTSTATUS) AllocateAudioBuffer(ULONG want, PMDL* mdl, ULONG* actual, ULONG* offset, MEMORY_CACHING_TYPE* cache) { return buffer(0, want, mdl, actual, offset, cache); }
+    STDMETHODIMP_(VOID) FreeAudioBuffer(PMDL mdl, ULONG) { unbuffer(mdl); }
+    STDMETHODIMP_(NTSTATUS) AllocateBufferWithNotification(ULONG parts, ULONG want, PMDL* mdl, ULONG* actual, ULONG* offset, MEMORY_CACHING_TYPE* cache)
+    {
+        return parts < 1 || parts > 2 ? STATUS_INVALID_PARAMETER : buffer(parts, want, mdl, actual, offset, cache);
+    }
+    STDMETHODIMP_(VOID) FreeBufferWithNotification(PMDL mdl, ULONG) { unbuffer(mdl); }
+    NTSTATUS event(PKEVENT was, PKEVENT is)
+    {
+        NTSTATUS st = STATUS_NOT_FOUND;
+        KIRQL q;
+        ULONG i;
+        KeAcquireSpinLock(&g_c.lock, &q);
+        for (i = 0; i < ARRAYSIZE(g_c.ev); i++) if (g_c.ev[i] == was) { g_c.ev[i] = is; st = STATUS_SUCCESS; break; }
+        KeReleaseSpinLock(&g_c.lock, q);
+        return st;
+    }
+    STDMETHODIMP_(NTSTATUS) RegisterNotificationEvent(PKEVENT e) { return event(NULL, e); }
+    STDMETHODIMP_(NTSTATUS) UnregisterNotificationEvent(PKEVENT e) { return event(e, NULL); }
+    STDMETHODIMP_(VOID) GetHWLatency(KSRTAUDIO_HWLATENCY* l) { l->FifoSize = 0; l->ChipsetDelay = 0; l->CodecDelay = 50000; }
+    STDMETHODIMP_(NTSTATUS) GetPositionRegister(KSRTAUDIO_HWREGISTER*) { return STATUS_NOT_SUPPORTED; }
+    STDMETHODIMP_(NTSTATUS) GetClockRegister(KSRTAUDIO_HWREGISTER*) { return STATUS_NOT_SUPPORTED; }
+};
+
 #define RANGE(bits) { { sizeof(KSDATARANGE_AUDIO), 0, 0, 0, STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM), \
                         STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX) }, 2, bits, bits, RATE, RATE }
 static KSDATARANGE_AUDIO r_pcm[2] = { RANGE(16), RANGE(32) };
@@ -1012,6 +1465,17 @@ static PCFILTER_DESCRIPTOR wave_desc = { 0, NULL, sizeof(PCPIN_DESCRIPTOR), 2, w
 static PCPIN_DESCRIPTOR topo_pins[2] = {
     { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, r_wire_list, KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, NULL, 0 } },
     { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, r_wire_list, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE, &KSNODETYPE_SPEAKER, NULL, 0 } } };
+/* the microphones: out of the wall, through the converter, to Windows */
+static PCPIN_DESCRIPTOR rec_pins[2] = {
+    { 1, 1, 0, NULL, { 0, NULL, 0, NULL, 1, r_pcm_list, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_SINK, &KSCATEGORY_AUDIO, NULL, 0 } },
+    { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, r_wire_list, KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, NULL, 0 } } };
+static PCNODE_DESCRIPTOR rec_nodes[1] = { { 0, NULL, &KSNODETYPE_ADC, NULL } };
+static PCCONNECTION_DESCRIPTOR rec_con[2] = { { PCFILTER_NODE, 1, 0, 1 }, { 0, 0, PCFILTER_NODE, 0 } };
+static GUID rec_cat[3] = { STATICGUIDOF(KSCATEGORY_AUDIO), STATICGUIDOF(KSCATEGORY_CAPTURE), STATICGUIDOF(KSCATEGORY_REALTIME) };
+static PCFILTER_DESCRIPTOR rec_desc = { 0, NULL, sizeof(PCPIN_DESCRIPTOR), 2, rec_pins, sizeof(PCNODE_DESCRIPTOR), 1, rec_nodes, 2, rec_con, 3, rec_cat };
+static PCPIN_DESCRIPTOR mic_pins[2] = {
+    { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, r_wire_list, KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE, &KSNODETYPE_MICROPHONE, NULL, 0 } },
+    { 0, 0, 0, NULL, { 0, NULL, 0, NULL, 1, r_wire_list, KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE, &KSCATEGORY_AUDIO, NULL, 0 } } };
 /* volume, mute and level meter for Windows; the amplifiers do the first two themselves */
 #define SIDES 2u
 static NTSTATUS answer_support(PPCPROPERTY_REQUEST r, ULONG access, ULONG type, LONG lo, LONG hi, ULONG step)
@@ -1078,6 +1542,31 @@ static NTSTATUS on_property(PPCPROPERTY_REQUEST r)
     if (set) KeSetEvent(&g_work_ev, IO_NO_INCREMENT, FALSE);
     return STATUS_SUCCESS;
 }
+static NTSTATUS on_mic_volume(PPCPROPERTY_REQUEST r)
+{
+    LONG side = r->InstanceSize >= sizeof(LONG) ? *(LONG*)r->Instance : -1;             /* -1 = both */
+    if (r->Verb & KSPROPERTY_TYPE_BASICSUPPORT) return answer_support(r, GET_SET, VT_I4, MIC_MIN, MIC_MAX, 65536);
+    if (!(r->Verb & (KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET))) return STATUS_INVALID_DEVICE_REQUEST;
+    if (!r->ValueSize && (r->Verb & KSPROPERTY_TYPE_GET)) { r->ValueSize = sizeof(LONG); return STATUS_BUFFER_OVERFLOW; }
+    if (r->ValueSize < sizeof(LONG)) return STATUS_BUFFER_TOO_SMALL;
+    if (side < -1 || side >= (LONG)SIDES) return STATUS_INVALID_PARAMETER;
+    if (r->Verb & KSPROPERTY_TYPE_GET) { *(LONG*)r->Value = g_mic_vol[side < 0 ? 0 : side]; r->ValueSize = sizeof(LONG); return STATUS_SUCCESS; }
+    {
+        LONG v = *(LONG*)r->Value;
+        v = v > MIC_MAX ? MIC_MAX : v < MIC_MIN ? MIC_MIN : v;
+        if (side <= 0) InterlockedExchange(&g_mic_vol[0], v);
+        if (side) InterlockedExchange(&g_mic_vol[1], v);
+    }
+    r->ValueSize = 0;
+    KeSetEvent(&g_work_ev, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
+}
+static PCPROPERTY_ITEM p_mic[1] = { { &KSPROPSETID_Audio, KSPROPERTY_AUDIO_VOLUMELEVEL, GET_SET, on_mic_volume } };
+DEFINE_PCAUTOMATION_TABLE_PROP(a_mic, p_mic);
+static PCNODE_DESCRIPTOR mic_nodes[1] = { { 0, &a_mic, &KSNODETYPE_VOLUME, &KSAUDFNAME_MIC_VOLUME } };
+static PCCONNECTION_DESCRIPTOR mic_con[2] = { { PCFILTER_NODE, 0, 0, 1 }, { 0, 0, PCFILTER_NODE, 1 } };
+static GUID mic_cat[2] = { STATICGUIDOF(KSCATEGORY_AUDIO), STATICGUIDOF(KSCATEGORY_TOPOLOGY) };
+static PCFILTER_DESCRIPTOR mic_desc = { 0, NULL, sizeof(PCPIN_DESCRIPTOR), 2, mic_pins, sizeof(PCNODE_DESCRIPTOR), 1, mic_nodes, 2, mic_con, 2, mic_cat };
 static PCPROPERTY_ITEM p_vol[1] = { { &KSPROPSETID_Audio, KSPROPERTY_AUDIO_VOLUMELEVEL, GET_SET, on_property } };
 static PCPROPERTY_ITEM p_mute[1] = { { &KSPROPSETID_Audio, KSPROPERTY_AUDIO_MUTE, GET_SET, on_property } };
 static PCPROPERTY_ITEM p_peak[1] = { { &KSPROPSETID_Audio, KSPROPERTY_AUDIO_PEAKMETER2, KSPROPERTY_TYPE_BASICSUPPORT | KSPROPERTY_TYPE_GET, on_property } };
@@ -1109,6 +1598,7 @@ static ULONG format_bits(PKSDATAFORMAT f)
 class Wave : public IMiniportWaveRT {
 public:
     NO_COPY_COUNT(Wave)
+    BOOLEAN rec = FALSE;                                                             /* the recording side */
     VOID gone() { }
     STDMETHODIMP_(NTSTATUS) QueryInterface(REFIID iid, PVOID* out)
     {
@@ -1119,7 +1609,7 @@ public:
         AddRef();
         return STATUS_SUCCESS;
     }
-    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR* d) { *d = &wave_desc; return STATUS_SUCCESS; }
+    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR* d) { *d = rec ? &rec_desc : &wave_desc; return STATUS_SUCCESS; }
     STDMETHODIMP_(NTSTATUS) DataRangeIntersection(ULONG, PKSDATARANGE, PKSDATARANGE, ULONG, PVOID, PULONG) { return STATUS_NOT_IMPLEMENTED; }
     STDMETHODIMP_(NTSTATUS) Init(PUNKNOWN, PRESOURCELIST, PPORTWAVERT) { return STATUS_SUCCESS; }
     STDMETHODIMP_(NTSTATUS) GetDeviceDescription(PDEVICE_DESCRIPTION d)
@@ -1136,8 +1626,20 @@ public:
         NTSTATUS st = STATUS_SUCCESS;
         Stream* s;
         *out = NULL;
-        if (pin || capture) return STATUS_INVALID_PARAMETER;
-        if (!bits) return STATUS_NO_MATCH;
+        if (pin || !capture != !rec) return STATUS_INVALID_PARAMETER;
+        if (!bits || (rec && bits != 16)) return STATUS_NO_MATCH;
+        if (rec) {
+            Rec* c;
+            hw_lock();
+            if (g_c.used) st = STATUS_DEVICE_BUSY;
+            else { g_c.used = TRUE; g_c.want = KSSTATE_STOP; }
+            hw_free();
+            if (!NT_SUCCESS(st)) return st;
+            c = make<Rec>();
+            if (!c) { g_c.used = FALSE; return STATUS_INSUFFICIENT_RESOURCES; }
+            *out = PMINIPORTWAVERTSTREAM(c);
+            return STATUS_SUCCESS;
+        }
         hw_lock();
         if (g_s.used) st = STATUS_DEVICE_BUSY;
         else { g_s.used = TRUE; g_s.want = KSSTATE_STOP; g_s.bits = bits; g_s.bytes_s = RATE * bits / 4; }
@@ -1152,6 +1654,7 @@ public:
 class Topo : public IMiniportTopology {
 public:
     NO_COPY_COUNT(Topo)
+    BOOLEAN rec = FALSE;
     VOID gone() { }
     STDMETHODIMP_(NTSTATUS) QueryInterface(REFIID iid, PVOID* out)
     {
@@ -1162,7 +1665,7 @@ public:
         AddRef();
         return STATUS_SUCCESS;
     }
-    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR* d) { *d = &topo_desc; return STATUS_SUCCESS; }
+    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR* d) { *d = rec ? &mic_desc : &topo_desc; return STATUS_SUCCESS; }
     STDMETHODIMP_(NTSTATUS) DataRangeIntersection(ULONG, PKSDATARANGE, PKSDATARANGE, ULONG, PVOID, PULONG) { return STATUS_NOT_IMPLEMENTED; }
     STDMETHODIMP_(NTSTATUS) Init(PUNKNOWN, PRESOURCELIST, PPORTTOPOLOGY) { return STATUS_SUCCESS; }
 };
@@ -1188,11 +1691,11 @@ public:
             g_d0 = d0;
             if (d0 && g_deep) {                                                      /* the audio processor was started anew */
                 g_deep = FALSE;
-                g_voted = g_opened = g_clock = FALSE;
-                g_handle = 0;
-                g_amp[0].tuned = g_amp[1].tuned = FALSE;
+                forget();
             }
             (VOID)apply();
+            (VOID)rec_apply();
+            us_apply();
             if (!d0) { amps_reset(); if (g_rest) dsp_rest(); }
         }
         hw_free();
@@ -1215,31 +1718,39 @@ static NTSTATUS add_part(PDEVICE_OBJECT dev, PIRP irp, REFCLSID port_class, PCWS
 }
 static NTSTATUS start_device(PDEVICE_OBJECT dev, PIRP irp, PRESOURCELIST res)
 {
-    PUNKNOWN w_port = NULL, t_port = NULL;
-    Wave* w = NULL;
-    Topo* t = NULL;
+    PUNKNOWN w_port = NULL, t_port = NULL, wm_port = NULL, tm_port = NULL;
+    Wave *w = NULL, *wm = NULL;
+    Topo *t = NULL, *tm = NULL;
     Power* p = NULL;
     NTSTATUS st = hw_start();
     if (!NT_SUCCESS(st)) goto done;
     st = STATUS_INSUFFICIENT_RESOURCES;
-    w = make<Wave>(); t = make<Topo>(); p = make<Power>();
-    if (!w || !t || !p) goto done;
+    w = make<Wave>(); t = make<Topo>(); wm = make<Wave>(); tm = make<Topo>(); p = make<Power>();
+    if (!w || !t || !wm || !tm || !p) goto done;
+    wm->rec = tm->rec = TRUE;
     st = add_part(dev, irp, CLSID_PortTopology, L"Topology", PUNKNOWN(PMINIPORTTOPOLOGY(t)), res, &t_port);
     if (NT_SUCCESS(st)) st = add_part(dev, irp, CLSID_PortWaveRT, L"Wave", PUNKNOWN(PMINIPORTWAVERT(w)), res, &w_port);
     if (NT_SUCCESS(st)) st = PcRegisterPhysicalConnection(dev, w_port, 1, t_port, 0);
+    if (NT_SUCCESS(st)) st = add_part(dev, irp, CLSID_PortTopology, L"MicTopology", PUNKNOWN(PMINIPORTTOPOLOGY(tm)), res, &tm_port);
+    if (NT_SUCCESS(st)) st = add_part(dev, irp, CLSID_PortWaveRT, L"MicWave", PUNKNOWN(PMINIPORTWAVERT(wm)), res, &wm_port);
+    if (NT_SUCCESS(st)) st = PcRegisterPhysicalConnection(dev, tm_port, 1, wm_port, 1);
     if (NT_SUCCESS(st)) st = PcRegisterAdapterPowerManagement(PUNKNOWN(p), dev);
-    say("sound output for Windows: %08X", st);
+    say("sound and microphones for Windows: %08X", st);
 done:
     if (w_port) w_port->Release();
     if (t_port) t_port->Release();
+    if (wm_port) wm_port->Release();
+    if (tm_port) tm_port->Release();
     if (w) w->Release();
     if (t) t->Release();
+    if (wm) wm->Release();
+    if (tm) tm->Release();
     if (p) p->Release();
     if (!NT_SUCCESS(st)) hw_stop();
     return st;
 }
 extern "C" DRIVER_ADD_DEVICE add_device;
-extern "C" NTSTATUS add_device(PDRIVER_OBJECT drv, PDEVICE_OBJECT pdo) { return PcAddAdapterDevice(drv, pdo, start_device, 2, 0); }
+extern "C" NTSTATUS add_device(PDRIVER_OBJECT drv, PDEVICE_OBJECT pdo) { power_hand_in(); return PcAddAdapterDevice(drv, pdo, start_device, 4, 0); }
 
 _Dispatch_type_(IRP_MJ_PNP) static DRIVER_DISPATCH pnp;
 static NTSTATUS pnp(PDEVICE_OBJECT dev, PIRP irp)
@@ -1262,9 +1773,12 @@ static DRIVER_UNLOAD unload;
 static VOID unload(PDRIVER_OBJECT drv)
 {
     if (g_pow_cb) { ExUnregisterCallback(g_pow_cb); g_pow_cb = NULL; }
+    if (g_us_reg) { ExUnregisterCallback(g_us_reg); g_us_reg = NULL; }
+    if (g_us_cb) { ObDereferenceObject(g_us_cb); g_us_cb = NULL; }
     if (g_pc_unload) g_pc_unload(drv);
     if (g_stuck) { ObReferenceObject(drv); return; }    /* qcglink may still call into this code: it stays in memory until the restart */
     if (g_tx) ExFreePoolWithTag(g_tx, TAG);
+    if (g_ultra) ExFreePoolWithTag(g_ultra, TAG);
 }
 extern "C" DRIVER_INITIALIZE DriverEntry;
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
@@ -1275,6 +1789,8 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
     KeInitializeSpinLock(&g_s.lock);
     KeInitializeSpinLock(&g_ans_lock);
     KeInitializeEvent(&g_ans_ev, NotificationEvent, FALSE);
+    KeInitializeEvent(&g_never, NotificationEvent, FALSE);
+    KeInitializeSpinLock(&g_c.lock);
     KeInitializeEvent(&g_work_ev, SynchronizationEvent, FALSE);
     KeInitializeEvent(&g_stop_ev, NotificationEvent, FALSE);
     g_tx = (slot_t*)ExAllocatePool2(POOL_FLAG_NON_PAGED, TX_SLOTS * sizeof(slot_t), TAG);
@@ -1288,6 +1804,9 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
         InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
         if (NT_SUCCESS(ExCreateCallback(&cb, &oa, FALSE, TRUE))) { g_pow_cb = ExRegisterCallback(cb, on_system, NULL); ObDereferenceObject(cb); }
         if (!g_pow_cb) say("Windows does not tell when the system goes down");
+        RtlInitUnicodeString(&name, L"\\Callback\\F6Proximity");
+        InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
+        if (NT_SUCCESS(ExCreateCallback(&g_us_cb, &oa, TRUE, TRUE))) g_us_reg = ExRegisterCallback(g_us_cb, on_near, NULL); else g_us_cb = NULL;
     }
     g_pc_unload = drv->DriverUnload;
     drv->DriverUnload = unload;
