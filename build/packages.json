@@ -31,7 +31,7 @@
     {"name": "f6vid", "stage": 3, "version": "1.0.0.17", "source": "c9d3d4499ead45fd", "kind": "own", "what": "video unit"},
     {"name": "f6snd", "stage": 2, "version": "1.0.0.16", "source": "853c343523e2aa53", "kind": "own", "what": "speakers"},
     {"name": "f6rpc", "stage": 2, "version": "1.0.0.5", "source": "d402742f6950dc63", "kind": "own", "what": "files for the sensor hub"},
-    {"name": "f6sns", "stage": 2, "version": "1.0.0.12", "source": "68022bf57de619d2", "kind": "own", "what": "motion, gyroscope, compass"},
+    {"name": "f6sns", "stage": 2, "version": "1.0.0.16", "source": "f5394daa6440c47c", "kind": "own", "what": "motion, gyroscope, compass, light"},
     {"name": "f6sector", "stage": 2, "version": "1.0.0.2", "source": "3739e79fcdba1103", "kind": "own", "what": "lets old 32-bit programs read directly from the 4096-byte storage; belongs to no device"}
   ]
 }

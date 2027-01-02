@@ -30,7 +30,8 @@ State of 2 January 2027. Everything here was seen on the phone it was developed 
 | Screen over USB-C | the phone's port cannot do it in Android either | ❌ |
 | Accelerometer | with automatic screen rotation | ✅ |
 | Gyroscope, compass | also orientation and tilt for apps. The compass needs to be moved around after a start before it is exact, as in Android | ✅ |
-| Light and proximity sensor | not used, no automatic brightness | ❌ |
+| Light sensor | automatic brightness (Settings > System > Display > Brightness). The sensor sits under the screen; a small helper takes the screen's own light away, as Android does. Measured on one phone with the screen 36 0f 0b | ✅ |
+| Proximity sensor | this phone has no chip for it. Android measures the distance with ultrasound, which needs the earpiece and a microphone | ❌ |
 | Temperature sensors | used to limit the speed | ✅ |
 | Modern Standby | the whole chip sleeps: its main supply was off for 73 to 92 % of the time in sleeps of 8 to 11 minutes, with Wi-Fi connected. Wakes up at once with the power button. A timer of Windows (a scheduled task with "wake the computer") does not wake it in time, also without the sleep of the whole chip. The battery use of a whole night, and compared with Android, has not been measured | ✅ |
 | Hibernation |  | ✅ |

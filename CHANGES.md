@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.20
+- **Light sensor and automatic brightness.** The sensor sits under the screen and also sees the screen's own light. A small helper (service `f6light`) looks at the picture right around the sensor, works out how much light the screen adds there and takes it away, as Android does. Nothing of the picture is kept or sent. It rests while the screen is off. Switch it on or off in Settings > System > Display > Brightness. Your phone's own factory calibration is taken from your backup. All three screen types are recognised by themselves. Driver `f6sns` 1.0.0.16.
+- **New versions come faster and in the same window.** "Get the new version" and "Update the phone" fetch only the files that really changed. The window only opens again when the installer itself changed. "Update the phone" gets the newest version first and then goes on by itself.
+
 ## 2027.1.19
 - **The phone no longer switches itself off so easily in heavy 3D.** In FurMark the graphics chip has peaks of a few hundredths of a second, far above its average (108.5 °C measured, average 93 °C),
   and our emergency switch-off at 110 °C was too close to them. It is at 115 °C now, still below the 120 °C at which the phone's own hardware cuts off. Speed and the heat brakes are the same as before.

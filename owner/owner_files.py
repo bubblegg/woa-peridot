@@ -1,7 +1,7 @@
 r"""Poco F6: takes everything that belongs to the phone's owner or to its makers out of the owner's OWN backup: firmware, calibration, keys. None of it is part of the sources, none of it may be passed on.
 usage: owner_files.py <backup folder> <out folder> [--board bd_n16tgl.elf]
   backup folder: super.img (Android's system partitions, still the original ones), modem_a.img, bluetooth_a.img, dsp_a.img, persist.img
-  out folder:    gpu, video, audio, bt, wifi, keys, sensor_files (the last one goes to the phone, see setup\machine_setup.ps1 -Sensors)
+  out folder:    gpu, video, audio, bt, wifi, keys, light, sensor_files (the last one goes to the phone, see setup\machine_setup.ps1 -Sensors)
 The backup is only read. The Wi-Fi address is only checked here, never shown; build\kit.py takes it from persist.img itself."""
 import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -14,9 +14,11 @@ need = [n for n in ('super.img', 'modem_a.img', 'bluetooth_a.img', 'dsp_a.img', 
 if need: sys.exit('STOP: missing in the backup: ' + ', '.join(need))
 if os.path.exists(out) and os.listdir(out): sys.exit(f'STOP: {out} is not empty')
 
+LIGHT = 'vendor.xiaomi.sensor.citsensorservice.aidl'      # Android's program for the light sensor: make_light.py takes the numbers of its calculation
+OPTIONAL = {LIGHT}      # without it only the light sensor is missing
 # (partition of super.img, path there, where to). A path ending in / takes all files directly in it
 SUPER = [('vendor_a', '/firmware/gen71100_gmu.bin', 'gpu'), ('vendor_a', '/firmware/gen71100_sqe.fw', 'gpu'), ('odm_a', '/firmware/gen71100_zap.mbn', 'gpu'), ('odm_a', '/firmware/vpu30_2v.mbn', 'video'),
-         ('odm_a', '/firmware/aw882xx_acf.bin', 'audio'), ('odm_a', '/etc/sensors/config/', 'sensor_files/odm/etc/sensors/config'), ('vendor_a', '/etc/sensors/sns_reg_config', 'sensor_files/vendor/etc/sensors'),
+         ('odm_a', '/firmware/aw882xx_acf.bin', 'audio'), ('odm_a', '/bin/hw/' + LIGHT, 'light'), ('odm_a', '/etc/sensors/config/', 'sensor_files/odm/etc/sensors/config'), ('vendor_a', '/etc/sensors/sns_reg_config', 'sensor_files/vendor/etc/sensors'),
          ('vendor_a', '/etc/sensors/config/chre_dynamic_sensors.json', 'sensor_files/vendor/etc/sensors/config')] + \
         [('vendor_a', '/lib/rfsa/adsp/' + n, 'sensor_files/vendor/lib/rfsa/adsp') for n in ('chre_qsh_shim.so', 'nearby.napp_header', 'nearby.so')]
 DSP = ['libc++.so.1', 'libc++abi.so.1', 'libeai_lpi.so', 'libsns_device_mode_skel.so', 'libsns_direct_channel_skel.so', 'libsns_dynamic_loader_skel.so', 'libsns_remote_proc_state_skel.so', 'lsm6dso.so',
@@ -45,6 +47,7 @@ def from_super(part, t):
             for q in dict.fromkeys((part, 'vendor_a', 'odm_a')):
                 run('super_files.py', img('super.img'), q, '/' + re.escape(os.path.basename(p)) + '$', d); n = os.listdir(d)
                 if n: print(f'{p} was in another place of {q}'); break
+        if not n and os.path.basename(p) in OPTIONAL: continue
         if not n: raise SystemExit(f'STOP: {p} is not in the Android system of this backup, also not in another place. {s.strip()[-400:]}')
         for x in n: put(os.path.join(d, x), to)
 
@@ -76,6 +79,16 @@ def from_fat(t, s):
     for f in ('msbtfw12.tlv', 'msnv12.bin'): put(os.path.join(t, 'bt', f), 'bt')
 
 
+def light():
+    """the numbers for the light sensor. Another Android version can have another program: then the phone works without automatic brightness, and this says so"""
+    d = os.path.join(out, 'light'); os.makedirs(d, exist_ok=True); s = os.path.join(out, 'sensor_files'); f = os.path.join(d, LIGHT)
+    try:
+        if not os.path.exists(f): raise SystemExit("Android's program for it is not in this backup")
+        print(run('make_light.py', f, os.path.join(s, 'odm', 'etc', 'sensors', 'config'), os.path.join(s, 'mnt', 'vendor', 'persist', 'sensors'), os.path.join(d, 'light.bin')).strip())
+    except SystemExit as e: open(os.path.join(d, 'light.bin'), 'wb').close(); print(f'NOTE: no light sensor and no automatic brightness: {str(e)[-300:]}')
+    if os.path.exists(f): os.remove(f)
+
+
 def keys(t): os.makedirs(os.path.join(out, 'keys'), exist_ok=True); run('make_batt_key.py', img('super.img'), os.path.join(out, 'keys', 'batt_key.h'))
 
 
@@ -88,6 +101,7 @@ with tempfile.TemporaryDirectory() as t:
             except SystemExit as e: bad.append(str(e))
             except Exception as e: bad.append(f'STOP: {type(e).__name__}: {e}')
     if bad: sys.exit('\n'.join(dict.fromkeys(bad)))
+light()
 d = os.path.join(out, 'sensor_files', 'sys', 'devices', 'soc0'); os.makedirs(d, exist_ok=True)
 for n, v in SOC.items(): open(os.path.join(d, n), 'wb').write(v.encode() + b'\n')
 for n in sorted(os.listdir(out)): print(f'{n}: {sum(len(f) for _, _, f in os.walk(os.path.join(out, n)))} files')

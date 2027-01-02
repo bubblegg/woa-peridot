@@ -1,16 +1,19 @@
-/* f6sns - the Poco F6's sensors for Windows: motion, gyroscope, magnetometer, orientation.
+/* f6sns - the Poco F6's sensors for Windows: motion, gyroscope, magnetometer, orientation, light.
  *
  * They belong to the sensor hub in the audio processor (f6rpc gives the hub its settings files). This driver asks the hub for them, over Qualcomm's own
  * message router (qcipcrouter, \\.\IPC, the same calls as its qsocketipcrum.dll), and shows each to Windows as a HID sensor through Microsoft's virtual
  * HID framework; Windows' own SensorsHidClassDriver does the rest, screen rotation included.
  * Each sensor has its own thread and its own connection, so none waits for another. The hub only measures what Windows wants at the moment, and nothing while the
- * screen is off: a program that forgot to close a sensor would keep the phone awake all night. The router is closed otherwise, and before the whole system goes down. Log: C:\f6dev\logs\f6sns.log. */
+ * screen is off: a program that forgot to close a sensor would keep the phone awake all night. The router is closed otherwise, and before the whole system goes down. Log: C:\f6dev\logs\f6sns.log.
+ * The light sensor sits under the screen and sees the screen's light as well. The helper f6light.exe knows the picture there and works out the light of the room: it asks with one call,
+ * gets the sensor's numbers when Windows wants light values, and brings the result with its next call. */
 #include <ntifs.h>
 #include <wdf.h>
 #include <ntstrsafe.h>
 #include <stdarg.h>
 #include <vhf.h>
 #include "sns_core.h"
+#include "light/f6light_io.h"
 
 #define TAG 'nsR6'
 #define IO_FIND 0x122008u
@@ -18,6 +21,8 @@
 #define IO_NEW_SOCKET 0x12201Fu
 #define HUB_SERVICE 400u
 #define ROOM 0x10008u
+#define LIGHT_FAST_MS 250u           /* the light: a new question for the helper, when the values moved and when they did not */
+#define LIGHT_SLOW_MS 1000u
 #define QUIET_MS 3000u              /* so long without a value although they are switched on: start over */
 
 NTSYSAPI NTSTATUS NTAPI ZwCancelIoFileEx(HANDLE file, PIO_STATUS_BLOCK which, PIO_STATUS_BLOCK result);   /* exported, but not in the kernel headers */
@@ -30,6 +35,8 @@ static EVT_WDF_DRIVER_UNLOAD evt_unload;
 static KSTART_ROUTINE worker;
 static CALLBACK_FUNCTION on_system;
 static EVT_VHF_ASYNC_OPERATION on_get, on_set, on_input;
+static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL on_light;
+static EVT_WDF_OBJECT_CONTEXT_CLEANUP on_gone;
 
 typedef struct {
     u32 kind;
@@ -52,8 +59,10 @@ static sen_t g_s[KINDS];
 static KEVENT g_stop_ev;
 static volatile LONG g_away, g_dark;                      /* the system goes down; the screen is off */
 static PVOID g_pow_cb, g_dark_cb;
+static WDFDEVICE g_light_dev;                              /* the helper's door */
+static WDFQUEUE g_light_q;                                /* its question, until there are numbers for it */
 /* tells Windows the virtual devices apart; the motion sensor keeps the one it always had (none) */
-static WCHAR g_id[KINDS][39] = { L"", L"{F6A10002-5343-4E53-8635-000000000001}", L"{F6A10003-5343-4E53-8635-000000000001}", L"{F6A10004-5343-4E53-8635-000000000001}" };
+static WCHAR g_id[KINDS][39] = { L"", L"{F6A10002-5343-4E53-8635-000000000001}", L"{F6A10003-5343-4E53-8635-000000000001}", L"{F6A10004-5343-4E53-8635-000000000001}", L"{F6A10005-5343-4E53-8635-000000000001}" };
 
 static VOID say(_In_z_ _Printf_format_string_ PCSTR fmt, ...)
 {
@@ -184,6 +193,71 @@ static VOID say_first(u32 kind, const any_t* r)
     if (kind == K_MAG) say("first value: %d %d %d milligauss, accuracy %u", r->mag.x, r->mag.y, r->mag.z, r->mag.accuracy);
     if (kind == K_ROT) say("first value: %d %d %d %d, accuracy %u", r->rot.q[0], r->rot.q[1], r->rot.q[2], r->rot.q[3], r->rot.accuracy);
 }
+/* ------------------------------------------------ light ------------------------------------------------ */
+typedef struct { u32 v[2], asked[2]; ULONG at; BOOLEAN have, old; } lit_t;
+/* hands the newest numbers to the helper, if it is waiting: not too often, and seldom as long as nothing changes */
+static VOID light_feed(lit_t* l)
+{
+    WDFREQUEST q;
+    f6light_out* o;
+    ULONG gone = now_ms() - l->at;
+    if (!l->have || !g_light_q) return;
+    if (l->old && (gone < LIGHT_FAST_MS || (gone < LIGHT_SLOW_MS && !light_moved(l->v[0], l->asked[0]) && !light_moved(l->v[1], l->asked[1])))) return;
+    if (!NT_SUCCESS(WdfIoQueueRetrieveNextRequest(g_light_q, &q))) return;
+    if (!NT_SUCCESS(WdfRequestRetrieveOutputBuffer(q, sizeof(*o), (PVOID*)&o, NULL))) { WdfRequestComplete(q, STATUS_BUFFER_TOO_SMALL); return; }
+    o->size = sizeof(*o); o->fresh = !l->old; o->value[0] = l->v[0]; o->value[1] = l->v[1];
+    WdfRequestCompleteWithInformation(q, STATUS_SUCCESS, sizeof(*o));
+    l->asked[0] = l->v[0]; l->asked[1] = l->v[1]; l->at = now_ms(); l->old = TRUE;
+}
+/* the helper: the light of the room for the last question, and the next question */
+static VOID on_light(WDFQUEUE queue, WDFREQUEST q, size_t out_n, size_t in_n, ULONG code)
+{
+    sen_t* s = &g_s[K_LIGHT];
+    f6light_in* in;
+    feature_t f;
+    any_t r;
+    NTSTATUS st;
+    UNREFERENCED_PARAMETER(queue);
+    if (code != F6LIGHT_NEXT || out_n < sizeof(f6light_out) || in_n != sizeof(*in)) { WdfRequestComplete(q, STATUS_INVALID_DEVICE_REQUEST); return; }
+    st = WdfRequestRetrieveInputBuffer(q, sizeof(*in), (PVOID*)&in, NULL);
+    if (NT_SUCCESS(st) && in->size != sizeof(*in)) st = STATUS_REVISION_MISMATCH;
+    if (!NT_SUCCESS(st)) { WdfRequestComplete(q, st); return; }
+    feat(s, &f);
+    if (in->centilux != F6LIGHT_NONE && s->vhf && wanted(&f) && !over()) {
+        light_report(&r, in->centilux);                                                      /* every answer, also the same once more: Windows waits for a first value each time it starts listening */
+        show(s, &r);
+    }
+    st = WdfRequestForwardToIoQueue(q, g_light_q);
+    if (!NT_SUCCESS(st)) WdfRequestComplete(q, st);
+}
+static VOID light_door(WDFDRIVER drv)
+{
+    DECLARE_CONST_UNICODE_STRING(sddl, L"D:P(A;;GA;;;SY)");                                  /* only the system itself */
+    DECLARE_CONST_UNICODE_STRING(name, L"\\Device\\F6SnsLight");
+    DECLARE_CONST_UNICODE_STRING(link, L"\\DosDevices\\Global\\F6SnsLight");
+    PWDFDEVICE_INIT i;
+    WDF_IO_QUEUE_CONFIG c;
+    WDFDEVICE dev = NULL;
+    WDFQUEUE q = NULL;
+    NTSTATUS st;
+    if (g_light_dev) return;
+    i = WdfControlDeviceInitAllocate(drv, &sddl);
+    if (!i) return;
+    WdfDeviceInitSetExclusive(i, TRUE);
+    st = WdfDeviceInitAssignName(i, &name);
+    if (NT_SUCCESS(st)) st = WdfDeviceCreate(&i, WDF_NO_OBJECT_ATTRIBUTES, &dev);
+    if (!NT_SUCCESS(st)) { if (i) WdfDeviceInitFree(i); say("light: no door for the helper: %08X", st); return; }
+    WDF_IO_QUEUE_CONFIG_INIT(&c, WdfIoQueueDispatchManual);
+    st = WdfIoQueueCreate(dev, &c, WDF_NO_OBJECT_ATTRIBUTES, &q);
+    if (NT_SUCCESS(st)) { WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&c, WdfIoQueueDispatchParallel); c.EvtIoDeviceControl = on_light; st = WdfIoQueueCreate(dev, &c, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE); }
+    if (NT_SUCCESS(st)) st = WdfDeviceCreateSymbolicLink(dev, &link);
+    if (!NT_SUCCESS(st)) { WdfObjectDelete(dev); say("light: no door for the helper: %08X", st); return; }
+    g_light_q = q; g_light_dev = dev;
+    WdfControlFinishInitializing(dev);
+}
+/* the sensors' device goes for good: the door too, otherwise the driver could never be unloaded */
+static VOID on_gone(WDFOBJECT o) { WDFDEVICE d = g_light_dev; UNREFERENCED_PARAMETER(o); g_light_q = NULL; g_light_dev = NULL; if (d) WdfObjectDelete(d); }
+
 /* finds the sensor and passes its values on as long as Windows wants them. FALSE = it did not work, try again later */
 static BOOLEAN session(sen_t* s, BOOLEAN tell)
 {
@@ -195,6 +269,7 @@ static BOOLEAN session(sen_t* s, BOOLEAN tell)
     keep_t keep = { 0 };
     feature_t f;
     any_t r, sent = { 0 };
+    lit_t lit = { 0 };
     ULONG rate = 0, t0, last, last_sent = 0, total = 0, unsure = 0, low = 0, i, j;
     BOOLEAN ok = FALSE;
     NTSTATUS st = ipc_open(s);
@@ -219,13 +294,19 @@ static BOOLEAN session(sen_t* s, BOOLEAN tell)
             say("%s: measuring, %u per second (%u ms, change %u)", k->name, rate, f.step_ms, f.change);
             if (!NT_SUCCESS(st)) break;
         }
-        st = hear(s, &w, QUIET_MS, TRUE);
+        st = hear(s, &w, s->kind == K_LIGHT && lit.have ? LIGHT_SLOW_MS : QUIET_MS, TRUE);
         if (st == STATUS_CANCELLED) continue;
+        if (st == STATUS_IO_TIMEOUT && lit.have && now_ms() - last < 30000) { light_feed(&lit); continue; }     /* the hub is silent while the light stays exactly the same */
         if (!NT_SUCCESS(st)) break;
         if (w.refused) { say("%s: the hub refuses: %X", k->name, w.refused); break; }
         for (j = 0; j < k->n && (w.from.lo != id[j].lo || w.from.hi != id[j].hi); j++) ;
         if (j == 0) unsure += w.unsure;
         if (j == 0 && w.any) last = now_ms();
+        if (s->kind == K_LIGHT && j < k->n) {
+            if (light_take(j, &w, lit.v)) { lit.have = TRUE; if (!total++) say("first value: visible %u, infrared %u", whole(lit.v[0]), whole(lit.v[1])); }
+            light_feed(&lit);
+            continue;
+        }
         if (j == k->n || !sense(s->kind, j, &w, &keep, &r)) { if (now_ms() - last > QUIET_MS) { st = STATUS_IO_TIMEOUT; break; } continue; }
         if (!total++) say_first(s->kind, &r);
         if (sent.b[0] && (now_ms() - last_sent + 4 < step_of(&f) || !news_enough(s->kind, &r, &sent, f.change))) continue;
@@ -370,6 +451,7 @@ static NTSTATUS evt_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
     for (i = K_ACC + 1; i < KINDS; i++) if (!NT_SUCCESS(sen_start(&g_s[i], WdfDeviceWdmGetDeviceObject(dev))) && g_s[i].vhf && !g_s[i].thread) { VhfDelete(g_s[i].vhf, TRUE); g_s[i].vhf = NULL; }
     st = PoRegisterPowerSettingCallback(WdfDeviceWdmGetDeviceObject(dev), &display, on_display, NULL, &g_dark_cb);
     if (!NT_SUCCESS(st)) { g_dark_cb = NULL; say("no news about the screen: %08X", st); }
+    light_door(WdfDeviceGetDriver(dev));
     return STATUS_SUCCESS;
 }
 static NTSTATUS evt_release(WDFDEVICE dev, WDFCMRESLIST tr)
@@ -386,13 +468,16 @@ static NTSTATUS evt_release(WDFDEVICE dev, WDFCMRESLIST tr)
 static NTSTATUS evt_add(WDFDRIVER drv, PWDFDEVICE_INIT init)
 {
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
+    WDF_OBJECT_ATTRIBUTES a;
     WDFDEVICE dev;
     UNREFERENCED_PARAMETER(drv);
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = evt_prepare;
     pnp.EvtDeviceReleaseHardware = evt_release;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &pnp);
-    return WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &dev);
+    WDF_OBJECT_ATTRIBUTES_INIT(&a);
+    a.EvtCleanupCallback = on_gone;
+    return WdfDeviceCreate(&init, &a, &dev);
 }
 static VOID tidy(VOID)
 {

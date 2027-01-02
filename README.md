@@ -57,7 +57,7 @@ tab brings all drivers anew through fastboot or the recovery. Windows, your prog
 | Graphics | Adreno 735: Direct3D 11 and 12 for ARM, x64 and 32-bit programs, Vulkan and OpenCL for 64-bit programs | ✅ |
 | Video | decoding and encoding in hardware, 4K at 60 plays smoothly | ✅ |
 | Screen and touch | 60 and 120 Hz, brightness, automatic rotation, touch keyboard that comes up by itself | ✅ |
-| Motion sensors | rotation, gyroscope, compass | ✅ |
+| Sensors | rotation, gyroscope, compass, light (automatic brightness) | ✅ |
 | Speakers | both | ✅ |
 | Wi-Fi | 2.4 and 5 GHz | ✅ |
 | Bluetooth | audio and controllers. Weaker reception while Wi-Fi is on | ⚠️ |

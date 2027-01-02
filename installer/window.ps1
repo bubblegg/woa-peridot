@@ -220,6 +220,7 @@ function Get-Plan {
         [pscustomobject]@{ Name = $p.name; What = $p.what; Have = $(if ($h) { $h } elseif ($phone) { '-' } else { '' }); New = $p.version; State = $st; Todo = $st -in 'not known', 'missing', 'update'; Color = $(if ($st -in 'missing', 'update') { '#FFC661' } elseif ($st -eq 'same') { '#8FD6A8' } else { '#AEB8C6' }) }
     }
 }
+function Test-News { $net = Get-Version "$work\newest.md"; $net -and $net -gt (Get-Version "$repo\CHANGES.md") }
 # Is there a newer version on GitHub? Shown on both tabs. It touches nothing else on the page, because the answer comes in while somebody is reading or typing
 function Show-News {
     $here = Get-Version "$repo\CHANGES.md"; $net = Get-Version "$work\newest.md"; $n = $net -and $net -gt $here
@@ -238,12 +239,14 @@ function Show-Update {
     $ui.UpdPhone.Text = $(if ($away) { "$(if ($shared.Phone -eq 'storage') { 'In Mass Storage Mode' } elseif ($shared.Phone -eq 'fastboot') { 'In fastboot' } else { 'In the recovery' }). The update goes straight into its Windows and leaves out what is there already" } elseif (-not $phone) { 'Not looked at yet. Connect it with Windows running, then press the button' } elseif ($phone.format -ne 1) { 'Has an older version that cannot tell what is installed' } else { "Version $(if ($phone.project) { $phone.project } else { 'older than 2027.1.2' }), $($todo.Count) of $($plan.Count) drivers need an update$(if ($boot) { ', and the start image' })" })
     $ui.UpdBackT.Text = $(if ($b) { "$($b.Substring(0, 1).ToUpper())$($b.Substring(1))" } else { $S.Backup }); $ui.UpdList.ItemsSource = @($plan | Sort-Object { -not $_.Todo }, { $_.State -ne 'newer' })
     foreach ($x in 'Files', 'Space', 'Have', 'Next') { $ui[$x].Visibility = 'Collapsed' }; $ui.Side.Visibility = $(if ($needCompiler) { 'Visible' } else { 'Collapsed' }); $ui.Side.Content = 'Install the compiler'; $ui.Side.IsEnabled = -not $job
-    $script:can = [bool]$phone -and -not $b -and ($todo.Count -or $new -or $boot); if ($fix -or $away) { $script:can = -not $b }; $ui.Go.Content = $(if ($fix) { 'Repair the phone' } else { 'Update the phone' }); $ui.Go.IsEnabled = -not $job -and $can; foreach ($x in 'UpdNet', 'UpdLook', 'UpdBack') { $ui[$x].IsEnabled = -not $job }; if ($away) { $ui.UpdLook.IsEnabled = $false }
+    $script:can = [bool]$phone -and -not $b -and ($todo.Count -or $new -or $boot); if ($fix -or $away -or ($phone -and (Test-News))) { $script:can = -not $b }; $ui.Go.Content = $(if ($fix) { 'Repair the phone' } else { 'Update the phone' }); $ui.Go.IsEnabled = -not $job -and $can; foreach ($x in 'UpdNet', 'UpdLook', 'UpdBack') { $ui[$x].IsEnabled = -not $job }; if ($away) { $ui.UpdLook.IsEnabled = $false }
     if ($fix -or $away) { if ($b) { Set-Note 'Choose the backup of this phone first. The drivers are built with its keys.' '#8A5A00' } else { Set-Note '' } } elseif ($phone -and -not $can -and -not $b) { Set-Note 'The phone is up to date.' '#1F4D36' } elseif ($phone -and $b) { Set-Note 'Choose the backup of this phone first. The update is built with its keys.' '#8A5A00' } else { Set-Note '' }; Show-Steps
 }
 function Start-Update {
     if (-not $can) { return }; if (Test-Place) { Set-Note (Test-Place) '#7A2A2A'; return }; $todo = @($plan | Where-Object Todo | ForEach-Object Name); $q = Test-Parts
     if ($q -and -not (Confirm-It "This PC does not have all parts for building drivers yet ($q). They are downloaded now, up to 2.8 GB, from Microsoft, LLVM, Git, Qualcomm's drivers and Dell. By downloading you accept the terms of the makers.`n`nDownload them?")) { return }
+    # the newest version first: only the files that changed, then it goes on by itself
+    if ((Test-News) -and -not $noNews) { $script:goOn = $true; Start-Job1 u_get @("$ps installer\version.ps1 -Get$src"); return }; $script:noNews = $false
     $fix = [bool]$ui.Fix.IsChecked; $away = Test-Away
     if ($fix -and $shared.Phone -notin 'fastboot', 'recovery', 'storage', 'none') { Set-Note 'Bring the phone to fastboot (hold Volume Down while it starts) or to the recovery first.' '#7A4A12'; return }
     if ($fix -and -not (Confirm-It "This replaces the drivers, their settings and the start files of the phone's Windows. Windows itself, programs, files and accounts stay. What was still open on the phone is lost.`n`nRepair the phone?")) { return }
@@ -258,6 +261,12 @@ function Start-Update {
 }
 function Complete-Update([string]$id, [bool]$ok, [string]$text) {
     if ($id -in 'u_look', 'u_update', 'u_follow', 'u_wait') { $script:phone = if (Test-Path $repFile) { try { [IO.File]::ReadAllText($repFile) | ConvertFrom-Json } catch { $null } } }; $all = $ui.Log.Text
+    if ($id -eq 'u_get') {
+        $go = $goOn; $script:goOn = $false
+        if (-not $ok) { $script:noNews = $go }
+        elseif ($all -notmatch 'NEW WINDOW') { Show-Page; Set-Note "Version $(Get-Version "$repo\CHANGES.md") is in this folder now." '#1F4D36'; if ($go -and $can) { Start-Update }; return }
+    }
+    # only when the window itself has changed it has to open again
     if ($id -eq 'u_get' -and $ok -and $all -match 'NEW VERSION READY') { Start-Process "$repo\Install.cmd" -ArgumentList "-Open $tab -Fresh" -WindowStyle Hidden; $win.Close(); return }
     # building needs your own account (the certificate is there), writing to the phone's storage needs the administrator
     if ($id -eq 'u_kit' -and $ok) { Start-Job1 u_fix @("$ps `"$ukit\setup\install.ps1`" -Repair -Yes -Fastboot `"$(Get-Tool fastboot)`" -Adb `"$(Get-Tool adb)`" -Backup `"$($S.Backup)`"") -Admin; return }
@@ -266,7 +275,7 @@ function Complete-Update([string]$id, [bool]$ok, [string]$text) {
     # from here on the phone works alone; the window goes on showing what it does
     if ($id -eq 'u_fix' -and $ok) { Start-Job1 u_follow @("$ps installer\phone.ps1 -Follow `"$ukit`" -Read `"$repFile`"", "rmdir /s /q `"$ukit`""); Set-Note 'The phone goes on by itself and restarts once or twice. Leave it alone and the cable in; this window shows how far it is.'; return }
     if ($id -eq 'u_net') { $script:look = $(if ($ok) { 'ok' } else { 'failed' }) }
-    Show-Page; if (-not $ok) { if ($needCompiler -and $id -in 'u_update', 'u_kit', 'u_mkit') { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, you accept Microsoft's licence with it), then try again." '#8A5A00' } else { $m = [regex]::Matches($all, '(?m)^(?:STOP|\S+ STOPPED): (.+)$'); Set-Note $(if ($m.Count) { $m[$m.Count - 1].Groups[1].Value.Trim() } else { 'That did not work. The last lines below say why. You can try again.' }) '#7A2A2A' } }
+    Show-Page; if (-not $ok) { if ($needCompiler -and $id -in 'u_update', 'u_kit', 'u_mkit') { Set-Note "Microsoft's free compiler is missing. Press `"Install the compiler`" (about 3 GB, you accept Microsoft's licence with it), then try again." '#8A5A00' } else { $m = [regex]::Matches($all, '(?m)^(?:STOP|\S+ STOPPED): (.+)$'); Set-Note $(if ($m.Count) { $m[$m.Count - 1].Groups[1].Value.Trim() } else { 'That did not work. The last lines below say why. You can try again.' }) '#7A2A2A' }; if ($noNews) { $ui.Note.Text += ' Press the button again to go on with the version in this folder.' } }
     elseif ($id -eq 'u_follow') { $ui.Fix.IsChecked = $false; Show-Page; Set-Note 'Repaired. The phone has checked itself, everything is right.' '#1F4D36' }
     elseif ($id -in 'u_update', 'u_wait') { Set-Note 'Updated. The phone has checked itself, everything is right.' '#1F4D36' }
     elseif ($id -eq 'u_net') { $n = Get-Version "$work\newest.md"; if ($n -gt (Get-Version "$repo\CHANGES.md")) { Set-Note "Version $n is there. What is new stands below; `"Get the new version`" brings it into this folder." '#8A5A00' } else { Set-Note 'You have the newest version.' '#1F4D36' } }

@@ -1,4 +1,4 @@
-; f6sns.inf - the sensors of the Poco F6 for Windows (motion, gyroscope, magnetometer, orientation), ACPI\F6WA0010, \_SB.SNS0
+; f6sns.inf - the sensors of the Poco F6 for Windows (motion, gyroscope, magnetometer, orientation, light), ACPI\F6WA0010, \_SB.SNS0
 [Version]
 Signature   = "$WINDOWS NT$"
 Class       = System
@@ -16,6 +16,8 @@ DefaultDestDir = 13
 
 [SourceDisksFiles]
 f6sns.sys = 1,,
+f6light.exe = 1,,
+light.bin = 1,,
 
 [Manufacturer]
 %Mfg% = Std,NTARM64.10.0...16299
@@ -28,6 +30,8 @@ CopyFiles = Sns_Files
 
 [Sns_Files]
 f6sns.sys
+f6light.exe
+light.bin
 
 [Sns_Inst.NT.HW]
 AddReg = Sns_Hw
@@ -37,6 +41,7 @@ HKR,,"LowerFilters",0x00010000,"vhf"
 
 [Sns_Inst.NT.Services]
 AddService = f6sns, 0x00000002, Sns_Svc
+AddService = f6light, 0x00000800, Light_Svc   ; and start it right away
 
 [Sns_Svc]
 DisplayName   = %Desc%
@@ -44,6 +49,15 @@ ServiceType   = 1
 StartType     = 3
 ErrorControl  = 1
 ServiceBinary = %13%\f6sns.sys
+
+; the helper for the light sensor (f6sns\light): takes the screen's own light away
+[Light_Svc]
+DisplayName   = %Light%
+Description   = %LightD%
+ServiceType   = 0x10
+StartType     = 2
+ErrorControl  = 1
+ServiceBinary = %13%\f6light.exe
 
 [Sns_Inst.NT.Wdf]
 KmdfService = f6sns, Sns_Wdf
@@ -55,3 +69,5 @@ KmdfLibraryVersion = 1.33
 Mfg  = "WoA peridot"
 Disk = "f6sns install disk"
 Desc = "Poco F6 sensors"
+Light = "Poco F6 light sensor"
+LightD = "Works out the light of the room from the sensor under the screen, for automatic brightness."

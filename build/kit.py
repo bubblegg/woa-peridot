@@ -27,7 +27,7 @@ D = lambda *a: os.path.join(R, 'drivers', *a)
 rd = lambda p: open(p, 'rb').read()
 PKG = {p['name']: p for p in json.load(open(os.path.join(HERE, 'packages.json')))['packages']}
 # our own drivers: package -> files besides the INF. {o} = owner's files, {b} = built files
-OWN = {'f6load': [], 'f6ipcc': [], 'f6touch': [], 'f6btn': [], 'f6tsens': [], 'f6pmgl': [], 'f6rpc': [], 'f6sns': [], 'f6sector': [], 'f6snd': ['{o}/audio/aw882xx_acf.bin']}
+OWN = {'f6load': [], 'f6ipcc': [], 'f6touch': [], 'f6btn': [], 'f6tsens': [], 'f6pmgl': [], 'f6rpc': [], 'f6sns': ['{o}/light/light.bin', '{b}/light/f6light.exe'], 'f6sector': [], 'f6snd': ['{o}/audio/aw882xx_acf.bin']}
 OFFICIAL = {n: (Q8 if n.endswith('8380') else Q7) for n, p in PKG.items() if p['kind'] == 'official'}
 
 
@@ -72,7 +72,7 @@ class Kit:
         if n in OFFICIAL: shutil.copytree(os.path.join(OFFICIAL[n], n), d, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.f6_done')); return
         if n in OWN:
             s.inf(n); s.put(n, n + '.sys', rd(s.built[n]), True)
-            for f in OWN[n]: f = f.format(o=s.owner); s.put(n, os.path.basename(f), rd(f))
+            for f in OWN[n]: f = f.format(o=s.owner, b=DRV.OBJ); s.put(n, os.path.basename(f), rd(f), f.endswith('.exe'))
             return
         getattr(s, n)(d, o)
 

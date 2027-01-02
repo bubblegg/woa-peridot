@@ -51,6 +51,18 @@ def small(name, owner):
     return T.link(od, name, objs, BASE + ([] if f else KMDF) + [T.ARM64RT] + [T.KMLIB + '\\' + l for l in SMALL[name]], entry='GsDriverEntry' if f else 'FxDriverEntry')
 
 
+def light():
+    """f6light.exe: the helper of f6sns for the light sensor, a small service (drivers\\f6sns\\light)"""
+    od = folder('light'); o, e = os.path.join(od, 'f6light.obj'), os.path.join(od, 'f6light.exe'); k = T.SDK + r'\microsoft.windows.sdk.cpp.arm64\c'; h = T.SDKC + rf'\Include\{T.VER}'
+    rc, t = T.run([T.CL, '/c', '/nologo', '/O2', '/MT', '/W4', '/WX', '/GS', '/Gy', '/GR-', '/guard:cf', '/std:c++17', '/X', '/d1trimfile:' + T.REPO + '\\', '/DUNICODE', '/D_UNICODE'] +
+                  ['/I' + p for p in (T.MSVC + r'\include', h + r'\ucrt', h + r'\um', h + r'\shared')] + ['/Fo' + o, os.path.join(SRC, 'f6sns', 'light', 'f6light.cpp')], 'f6light.cpp')
+    if rc: raise SystemExit('f6light: compile failed\n' + t)
+    rc, t = T.run([T.LINK, '/nologo', '/OUT:' + e, '/SUBSYSTEM:WINDOWS,10.00', '/MACHINE:ARM64', '/INCREMENTAL:NO', '/OPT:REF', '/OPT:ICF', '/guard:cf', '/Brepro', '/DYNAMICBASE', '/NXCOMPAT'] +
+                  ['/LIBPATH:' + p for p in (T.MSVC + r'\lib\arm64', k + r'\ucrt\arm64', k + r'\um\arm64')] + [o] + [n + '.lib' for n in ('kernel32', 'user32', 'gdi32', 'advapi32', 'wtsapi32')])
+    if rc: raise SystemExit('f6light: link failed\n' + t)
+    return e
+
+
 def sound():
     """f6snd: C++ on Windows' sound framework (PortCls)"""
     od = folder('f6snd'); o = os.path.join(od, 'f6snd.obj'); inc = [p for p in T.SYS_INC if '\\wdf\\' not in p]; defs = [d for d in T.DEFS if not d.startswith(('KMDF', 'MSC_NOOPT'))]
@@ -83,6 +95,7 @@ def pep():
 
 def build(owner, want=ALL):
     one = lambda n: pep() if n == 'f6pep' else sound() if n == 'f6snd' else small(n, owner)
+    if 'f6sns' in want: light()
     with ThreadPoolExecutor(4) as ex: r = dict(zip(want, ex.map(one, want)))
     for n, f in r.items(): print(f'  built {os.path.basename(f):14} {os.path.getsize(f):9} bytes')
     return r
