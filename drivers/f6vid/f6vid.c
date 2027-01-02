@@ -93,6 +93,13 @@ NTSTATUS open_interface(dev_t* d, const GUID* g, PCWSTR part, WDFIOTARGET* t)
     return st;
 }
 
+/* in the ending program itself, before Windows takes its memory apart */
+static VOID process_note(HANDLE parent, HANDLE pid, BOOLEAN create)
+{
+    UNREFERENCED_PARAMETER(parent);
+    if (!create) session_process_end(g_dev, pid);
+}
+
 _Use_decl_annotations_
 NTSTATUS evt_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST res)
 {
@@ -107,6 +114,10 @@ NTSTATUS evt_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST res)
         d->reg = MmMapIoSpaceEx(r->u.Memory.Start, d->reg_size, PAGE_READWRITE | PAGE_NOCACHE);
     }
     if (!d->reg) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (!d->told_ends) {
+        NTSTATUS st = PsSetCreateProcessNotifyRoutine(process_note, FALSE);
+        if (NT_SUCCESS(st)) d->told_ends = TRUE; else say("no news about ending programs: %08X", st);
+    }
     return power_register(d);
 }
 
@@ -115,6 +126,7 @@ NTSTATUS evt_release(WDFDEVICE dev, WDFCMRESLIST res)
 {
     dev_t* d = get_dev(dev);
     UNREFERENCED_PARAMETER(res);
+    if (d->told_ends) { (VOID)PsSetCreateProcessNotifyRoutine(process_note, TRUE); d->told_ends = FALSE; } /* waits for one that runs */
     (VOID)WdfTimerStop(d->rest, TRUE);
     core_sleep(d);
     mem_stop(d);
@@ -217,10 +229,8 @@ VOID evt_ioctl(WDFQUEUE q, WDFREQUEST r, size_t out, size_t in, ULONG code)
         if (NT_SUCCESS(st)) st = session_send(d, s, p, in);
         break;
     case VID_EVENT:
-        if (!s->id) { st = STATUS_INVALID_DEVICE_STATE; break; }
-        st = WdfRequestForwardToIoQueue(r, d->waiting);
+        st = session_wait(d, s, r);
         if (!NT_SUCCESS(st)) break;
-        session_events(d, s);
         return;
     case VID_SPEED:
         st = WdfRequestRetrieveInputBuffer(r, sizeof(ULONG), &p, NULL);

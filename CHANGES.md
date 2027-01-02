@@ -5,7 +5,7 @@ The newest version is on top. The installer window reads the numbers here (tab *
 ## 2027.1.18
 - **Battery for older programs.** Programs that ask for the battery the older way (WMI: `root\wmi`, classes such as `BatteryStatus`) get an answer. Windows' own display and newer programs had it already. Driver `f6pmgl` 1.1.0.9.
 - **Power driver:** it had a door for administrators' tools that could only end in a blue screen, because the code behind it needs far more memory than Windows gives a driver. Such requests are refused now. Nothing used it in daily life. Power driver 1.0.8635.61.
-- **Video:** a damaged HEVC video could make a player that does not check it first hang for ever. Such a picture is refused now. Graphics driver 31.0.148.61.
+- **Video:** the phone could crash in rare cases when a program closed a video, because the driver still used the closed stream for a moment. Fixed, together with three rarer cases of the same kind. Video driver 1.0.0.16. Damaged HEVC and AV1 videos that a player does not check itself can no longer hang it. Graphics driver 31.0.148.62.
 
 ## 2027.1.17
 - **Gyroscope and compass.** Windows now has the phone's gyroscope, magnetometer, compass, orientation and tilt, next to the motion sensor that turns the screen. Apps and web pages can use them.

@@ -114,7 +114,7 @@ struct Av1 {
 
     // before = the picture before, if it has to go in first (*again: it came out already, only its store is missing). o = this picture; empty with *held: it waits for the next one
     const char *picture(Bytes &before, bool *again, Bytes &o, bool *held, const Bytes &pic, const Bytes &sl, size_t step, const Bytes &bits, bool *key) {
-        if (pic.size() < sizeof(P)) return "no settings"; P p; memcpy(&p, pic.data(), sizeof p); before.clear(); o.clear(); *again = *held = false; if (!p.width || !p.height || !p.max_width || !p.max_height || p.width > p.max_width || p.height > p.max_height || p.order_hint_bits > 8) return "strange size";
+        if (pic.size() < sizeof(P)) return "no settings"; P p; memcpy(&p, pic.data(), sizeof p); before.clear(); o.clear(); *again = *held = false; if (!p.width || !p.height || !p.max_width || !p.max_height || p.width > p.max_width || p.height > p.max_height || p.max_width > 16384 || p.max_height > 16384 || p.order_hint_bits > 8) return "strange size";
         const uint8_t cur = p.CurrPicTextureIndex; const bool full = p.format.frame_type == KEYF && p.format.show_frame, intra = p.format.frame_type == KEYF || p.format.frame_type == INTRA; *key = full;
         // the tiles, in their order, each but the last with its length in front
         const int C = p.tiles.cols, n = C * p.tiles.rows; if (n < 1 || n > 4096) return "number of tiles"; std::vector<DXVA_Tile_AV1> t(n); std::vector<bool> got(n);

@@ -24,6 +24,8 @@ typedef struct {
     PEPROCESS process;
     ULONG id, codec, speed, bufs, bytes, next_buf, events;
     BOOLEAN open, lost;
+    BOOLEAN overrun;        /* lost only because the program does not fetch its messages: the unit still works on the stream */
+    BOOLEAN gone;           /* the handle is closed: nothing may start any more */
     LIST_ENTRY buffers, messages;
     KEVENT opened, closed;
     WDFWAITLOCK busy;       /* one request of the program at a time */
@@ -63,6 +65,7 @@ typedef struct {
     PVOID domain, attach[4];
     ULONG attached;
     BOOLEAN newer;
+    BOOLEAN told_ends;      /* Windows tells us when programs end */
     buf_t queues;
     PUCHAR qmem;
     volatile LONG faults;
@@ -115,4 +118,5 @@ NTSTATUS session_free(dev_t* d, session_t* s, ULONG id);
 NTSTATUS session_send(dev_t* d, session_t* s, PUCHAR p, size_t n);
 VOID session_message(dev_t* d, const ULONG* msg, ULONG words);
 VOID session_all_lost(dev_t* d);
-VOID session_events(dev_t* d, session_t* s); /* hands messages to waiting requests */
+NTSTATUS session_wait(dev_t* d, session_t* s, WDFREQUEST r); /* the request waits for messages; completed by somebody else unless this fails */
+VOID session_process_end(dev_t* d, HANDLE pid); /* a program ends */

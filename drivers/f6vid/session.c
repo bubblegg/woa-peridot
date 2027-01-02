@@ -20,6 +20,8 @@ NTSTATUS session_init(session_t* s, WDFFILEOBJECT f)
     return WdfWaitLockCreate(&a, &s->busy);
 }
 
+static VOID events_locked(dev_t* d, session_t* s);
+
 static BOOLEAN wait_event(PKEVENT e, ULONG ms)
 {
     LARGE_INTEGER t;
@@ -35,7 +37,7 @@ NTSTATUS session_open(dev_t* d, session_t* s, const vid_open_t* o)
     NTSTATUS st;
     if (!o->codec || o->codec > 7 || o->speed >= SPEEDS) return STATUS_INVALID_PARAMETER;
     WdfWaitLockAcquire(s->busy, NULL);
-    if (s->id) { WdfWaitLockRelease(s->busy); return STATUS_INVALID_DEVICE_STATE; }
+    if (s->id || s->gone) { WdfWaitLockRelease(s->busy); return STATUS_INVALID_DEVICE_STATE; } /* gone: another thread closed the handle meanwhile, nobody would ever close this stream */
     st = core_use(d);
     if (!NT_SUCCESS(st)) { WdfWaitLockRelease(s->busy); return st; }
     WdfWaitLockAcquire(d->list, NULL);
@@ -76,12 +78,15 @@ VOID session_close(dev_t* d, session_t* s)
     ULONG n;
     if (!s->busy) return;
     WdfWaitLockAcquire(s->busy, NULL);
+    WdfWaitLockAcquire(d->list, NULL);
+    s->gone = TRUE; /* from here on no request starts to wait */
+    WdfWaitLockRelease(d->list);
     while (NT_SUCCESS(WdfIoQueueRetrieveRequestByFileObject(d->waiting, s->file, &r))) WdfRequestComplete(r, STATUS_CANCELLED);
     if (!s->id) { WdfWaitLockRelease(s->busy); return; }
     WdfWaitLockAcquire(d->list, NULL);
     for (e = s->buffers.Flink; e != &s->buffers; e = e->Flink) mem_user_unmap(CONTAINING_RECORD(e, buf_t, link), s->process);
     WdfWaitLockRelease(d->list);
-    for (n = 2; n && !s->lost; --n) if (s->started & (1u << n)) { /* a program that ended in the middle: output, then input must stand still. A CLOSE on a working stream can hang the firmware */
+    for (n = 2; n && (!s->lost || s->overrun); --n) if (s->started & (1u << n)) { /* a program that ended in the middle: output, then input must stand still. A CLOSE on a working stream can hang the firmware */
         KeClearEvent(&s->stopped);
         RtlZeroMemory(&it, sizeof(it));
         it.type = CMD_STOP;
@@ -89,7 +94,7 @@ VOID session_close(dev_t* d, session_t* s)
         it.port = n;
         if (!NT_SUCCESS(core_send(d, s->id, &it, NULL)) || !wait_event(&s->stopped, 2000)) core_broken(d, "a stream does not stop");
     }
-    if (!s->lost) { /* also after an unanswered OPEN */
+    if (!s->lost || s->overrun) { /* also after an unanswered OPEN */
         RtlZeroMemory(&it, sizeof(it));
         it.type = CMD_CLOSE;
         it.flags = HOST_RESPONSE_REQUIRED | HOST_INTR_REQUIRED | HOST_NON_DISCARDABLE;
@@ -188,6 +193,7 @@ NTSTATUS session_send(dev_t* d, session_t* s, PUCHAR p, size_t n)
     while (NT_SUCCESS(st) && n) {
         vid_item_t* it = (vid_item_t*)p;
         PVOID data = it + 1;
+        buf_t* fresh = NULL;
         if (n < sizeof(*it) || !command_allowed(it) || n - sizeof(*it) < it->size) { st = STATUS_INVALID_PARAMETER; break; }
         if (it->type == CMD_BUFFER) {
             hfi_buffer_t c;
@@ -195,7 +201,7 @@ NTSTATUS session_send(dev_t* d, session_t* s, PUCHAR p, size_t n)
             RtlCopyMemory(&c, data, sizeof(c));
             WdfWaitLockAcquire(d->list, NULL);
             b = find(s, c.address);
-            if (b && buffer_fits(&c, b->size)) b->busy = TRUE; else b = NULL;
+            if (b && buffer_fits(&c, b->size)) { if (!b->busy) fresh = b; b->busy = TRUE; } else b = NULL;
             WdfWaitLockRelease(d->list);
             if (!b) { st = STATUS_INVALID_PARAMETER; break; }
             c.address = b->dev;
@@ -203,6 +209,7 @@ NTSTATUS session_send(dev_t* d, session_t* s, PUCHAR p, size_t n)
             RtlCopyMemory(data, &c, sizeof(c)); /* the request's own copy */
         }
         st = s->lost ? STATUS_DEVICE_HARDWARE_ERROR : core_send(d, s->id, it, data);
+        if (!NT_SUCCESS(st) && fresh) { WdfWaitLockAcquire(d->list, NULL); fresh->busy = FALSE; WdfWaitLockRelease(d->list); } /* never reached the unit */
         if (NT_SUCCESS(st) && it->type == CMD_START) s->started |= 1u << it->port;
         if (NT_SUCCESS(st) && it->type == CMD_STOP) s->started &= ~(1u << it->port);
         p += sizeof(*it) + it->size;
@@ -247,16 +254,39 @@ VOID session_message(dev_t* d, const ULONG* msg, ULONG words)
         }
     }
     if (keep && s->events < MOST_MESSAGES) { m->bytes = min(h->size, words * 4); InsertTailList(&s->messages, &m->link); ++s->events; m = NULL; }
-    else if (keep) { s->lost = TRUE; say("stream %X does not fetch its messages", s->id); }
+    else if (keep && !s->lost) { s->overrun = s->lost = TRUE; say("stream %X does not fetch its messages", s->id); }
+    if (s && !bad) events_locked(d, s); /* not after letting go of the lock: the program may close the stream at once, and s is gone with it */
     WdfWaitLockRelease(d->list);
     if (m) ExFreePoolWithTag(m, TAG);
     if (bad) core_broken(d, "the firmware reports a failure of the whole unit with a stream");
-    else if (s) session_events(d, s);
 }
 
-VOID session_events(dev_t* d, session_t* s)
+NTSTATUS session_wait(dev_t* d, session_t* s, WDFREQUEST r)
 {
+    NTSTATUS st;
+    WdfWaitLockAcquire(d->list, NULL); /* once it waits, the request can end at any moment and the handle with it: closing needs this lock */
+    st = !s->id || s->gone ? STATUS_INVALID_DEVICE_STATE : WdfRequestForwardToIoQueue(r, d->waiting);
+    if (NT_SUCCESS(st)) events_locked(d, s);
+    WdfWaitLockRelease(d->list);
+    return st;
+}
+
+/* The program that owns the buffers ends while another one still holds the handle: afterwards its memory could not be reached any more */
+VOID session_process_end(dev_t* d, HANDLE pid)
+{
+    PLIST_ENTRY e, f;
     WdfWaitLockAcquire(d->list, NULL);
+    for (e = d->sessions.Flink; e != &d->sessions; e = e->Flink) {
+        session_t* s = CONTAINING_RECORD(e, session_t, link);
+        if (PsGetProcessId(s->process) != pid) continue;
+        for (f = s->buffers.Flink; f != &s->buffers; f = f->Flink) mem_user_unmap(CONTAINING_RECORD(f, buf_t, link), s->process);
+    }
+    WdfWaitLockRelease(d->list);
+}
+
+/* hands messages to waiting requests; d->list is held */
+static VOID events_locked(dev_t* d, session_t* s)
+{
     for (;;) {
         WDFREQUEST r;
         PUCHAR out;
@@ -278,7 +308,6 @@ VOID session_events(dev_t* d, session_t* s)
         }
         WdfRequestCompleteWithInformation(r, st, n);
     }
-    WdfWaitLockRelease(d->list);
 }
 
 VOID session_all_lost(dev_t* d)
@@ -289,8 +318,10 @@ VOID session_all_lost(dev_t* d)
         session_t* s = CONTAINING_RECORD(e, session_t, link);
         WDFREQUEST r;
         s->lost = TRUE;
+        s->overrun = FALSE; /* the unit stands still, there is nothing left to stop */
         KeSetEvent(&s->opened, 0, FALSE);
         KeSetEvent(&s->closed, 0, FALSE);
+        KeSetEvent(&s->stopped, 0, FALSE);
         while (NT_SUCCESS(WdfIoQueueRetrieveRequestByFileObject(d->waiting, s->file, &r))) WdfRequestComplete(r, STATUS_DEVICE_HARDWARE_ERROR);
     }
     WdfWaitLockRelease(d->list);

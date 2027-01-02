@@ -182,14 +182,14 @@ VOID mem_user_unmap(buf_t* b, PEPROCESS owner)
 
 VOID mem_free(dev_t* d, buf_t* b)
 {
-    if (b->map) {
+    if (b->map && d->domain) { /* without the address space its parts are gone too */
         (VOID)mem_connect(d); /* after waking up a program may give back its old buffers before anybody starts the unit */
         (VOID)FN(d, 0x198, vote_t)(CTX(d), 1, CLIENT_VIDEO);
         (VOID)FN(d, 0x98, handle_t)(b->map);
         (VOID)FN(d, 0x78, handle_t)(b->map);
         (VOID)FN(d, 0x198, vote_t)(CTX(d), 0, CLIENT_VIDEO);
-        b->map = NULL;
     }
+    b->map = NULL;
     if (b->user) { say("buffer %u still visible to the program", b->id); return; } /* rather lose it than leave a hole */
     if (b->mdl) { MmFreePagesFromMdl(b->mdl); ExFreePool(b->mdl); b->mdl = NULL; }
     b->dev = 0;
