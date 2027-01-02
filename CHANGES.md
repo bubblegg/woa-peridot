@@ -4,6 +4,7 @@ The newest version is on top. The installer window reads the numbers here (tab *
 
 ## 2027.1.18
 - **Battery for older programs.** Programs that ask for the battery the older way (WMI: `root\wmi`, classes such as `BatteryStatus`) get an answer. Windows' own display and newer programs had it already. Driver `f6pmgl` 1.1.0.9.
+- **Power driver:** it had a door for administrators' tools that could only end in a blue screen, because the code behind it needs far more memory than Windows gives a driver. Such requests are refused now. Nothing used it in daily life. Power driver 1.0.8635.61.
 
 ## 2027.1.17
 - **Gyroscope and compass.** Windows now has the phone's gyroscope, magnetometer, compass, orientation and tilt, next to the motion sensor that turns the screen. Apps and web pages can use them.

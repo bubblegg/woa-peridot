@@ -77,6 +77,19 @@ static NTSTATUS try_reg_ex_soc_dmf_target(_In_ WDFDEVICE dev, _In_ ULONG port_id
     return st;
 }
 
+/* 8635: every request to the control device (\\Device\\QCOM_PEPDriver, administrators and the system only) is refused. Its
+ * handler evt_io_dev_control needs 377 KB of stack and a kernel thread has 24 KB (72 KB at the very most): on this chip it
+ * can only end in a stack overflow (STOP 0x50), never in an answer. IRP_MN_QUERY_INTERFACE, which the graphics driver sends
+ * there, does not come this way. The linker leaves the handler out, as nothing refers to it any more. */
+static VOID evt_io_control_refused(WDFQUEUE queue, WDFREQUEST req, size_t out_len, size_t in_len, ULONG code)
+{
+    UNREFERENCED_PARAMETER(queue);
+    UNREFERENCED_PARAMETER(out_len);
+    UNREFERENCED_PARAMETER(in_len);
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "device: request %08X to the control device refused", code);
+    WdfRequestComplete(req, STATUS_INVALID_DEVICE_REQUEST);
+}
+
 static NTSTATUS create_ioctl_queue(_In_ WDFDEVICE dev, _Out_ WDFQUEUE* queue_out)
 {
     WDF_IO_QUEUE_CONFIG qcfg;
@@ -84,9 +97,14 @@ static NTSTATUS create_ioctl_queue(_In_ WDFDEVICE dev, _Out_ WDFQUEUE* queue_out
     NTSTATUS status;
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&qcfg, WdfIoQueueDispatchParallel);
+#if defined(PEP_TARGET_8635)
+    qcfg.EvtIoDeviceControl = evt_io_control_refused;
+    qcfg.EvtIoInternalDeviceControl = evt_io_control_refused;
+#else
     qcfg.EvtIoDeviceControl = evt_io_dev_control;
     /* qcdx sends its PEP vendor IOCTLs (0x8888xxxx) as IRP_MJ_INTERNAL_DEVICE_CONTROL. */
     qcfg.EvtIoInternalDeviceControl = evt_io_dev_control;
+#endif
     qcfg.EvtIoStop = evt_io_stop;
 
     status = WdfIoQueueCreate(dev, &qcfg, WDF_NO_OBJECT_ATTRIBUTES, &queue);
@@ -611,7 +629,9 @@ NTSTATUS evt_dev_prepare_hardware(_In_ WDFDEVICE dev, _In_ WDFCMRESLIST resource
                     "cpubus: initialization unavailable status=%08X", status);
 #endif
 
+#if !defined(PEP_TARGET_8635) /* wmi_query_instance needs 90 KB of stack: every query would be a stack overflow */
     (VOID) wmi_init(dev);
+#endif
     (VOID) interrupt_init(dev);
     (VOID) etw_reg();
     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "device: hardware prepared");
