@@ -29,6 +29,7 @@ State of 1 January 2027. Everything here was seen on **one** phone: 512 GB, firm
 | Files on a PC | after a question on the phone. About 25 MB/s to the phone and 19 MB/s from it. Goes on when only the screen switches itself off; the power button ends a running copy | ✅ |
 | Screen over USB-C | the phone's port cannot do it in Android either | ❌ |
 | Accelerometer | with automatic screen rotation | ✅ |
+| Gyroscope, compass | also orientation and tilt for apps. The compass needs to be moved around after a start before it is exact, as in Android | ✅ |
 | Gyroscope, compass, light and proximity sensor | not used, no automatic brightness | ❌ |
 | Temperature sensors | used to limit the speed | ✅ |
 | Modern Standby | the whole chip sleeps: its main supply was off for 73 to 92 % of the time in sleeps of 8 to 11 minutes, with Wi-Fi connected. Wakes up at once with the power button. A timer of Windows (a scheduled task with "wake the computer") does not wake it in time, also without the sleep of the whole chip. The battery use of a whole night, and compared with Android, has not been measured | ✅ |

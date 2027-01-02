@@ -1,4 +1,5 @@
-/* f6sns - the parts without Windows calls: the sensor hub's messages (Qualcomm "sensor client", service 400) and the reports of the motion sensor.
+/* f6sns - the parts without Windows calls: the sensor hub's messages (Qualcomm "sensor client", service 400) and the reports of the sensors:
+ * motion, gyroscope, magnetometer, orientation.
  * Tested on the PC with test\test.c. */
 #pragma once
 typedef unsigned char u8;
@@ -11,8 +12,10 @@ typedef struct { u64 lo, hi; } suid_t;
 #define SUID_LOOKUP 0xABABABABABABABABULL
 #define MSG_FIND 512u
 #define MSG_RATE 513u
+#define MSG_CHANGE 514u             /* deliver only when something changes, no speed */
 #define MSG_STOP 10u
 #define EV_FOUND 768u
+#define EV_CAL 1022u
 #define EV_DATA 1025u
 
 static u16 rd16(const u8* p) { return (u16)(p[0] | p[1] << 8); }
@@ -66,17 +69,19 @@ static int pb_next(const u8** p, const u8* end, field_t* f)
     return 1;
 }
 
-/* 32 bit float * 1000, rounded; without floating point. Too large or no number: 0x7FFFFFFF */
+/* 32 bit float * mul (up to 1000000), rounded; without floating point. Too large or no number: 0x7FFFFFFF */
 #define NO_NUMBER 0x7FFFFFFF
-static int milli(u32 f)
+static int fixed(u32 f, u32 mul)
 {
     int e = (int)(f >> 23 & 255) - 150;
-    u64 m = (u64)(f & 0x7FFFFF | 0x800000) * 1000;
+    u64 m = (u64)(f & 0x7FFFFF | 0x800000) * mul;
     if ((f >> 23 & 255) == 0) return 0;
     if (e > -4) return NO_NUMBER;                                                        /* above about 1000000 */
-    m = e < -40 ? 0 : (m + (1ULL << (-e - 1))) >> -e;
+    m = e < -50 ? 0 : (m + (1ULL << (-e - 1))) >> -e;
+    if (m >= NO_NUMBER) return NO_NUMBER;
     return f >> 31 ? -(int)m : (int)m;
 }
+static int milli(u32 f) { return fixed(f, 1000); }
 
 typedef struct {
     int found;                       /* an answer to MSG_FIND came: number of sensors */
@@ -85,13 +90,16 @@ typedef struct {
     int v[3];                        /* the newest, thousandths of m/s2 */
     u32 unsure;                      /* values the hub itself calls not reliable: the first ones after each change of speed, up to 3 times too large */
     u32 refused;                     /* error number of the hub */
+    suid_t from;                     /* who sent this message */
+    u32 any, n, raw[4], mark;        /* like samples, but also the not reliable ones: how many numbers, the numbers (32 bit floats), the hub's mark (0 not reliable ... 3 good) */
+    u32 cal, cal_mark, bias[3], mat[9], mat_n;   /* EV_CAL: offset, matrix (if mat_n is 9), mark */
 } news_t;
 static void take_event(const u8* p, u32 n, news_t* w)
 {
     const u8* end = p + n;
     const u8* data = 0;
     u32 id = 0, len = 0, k = 0, i, mark = 3;
-    int v[3] = { 0 };
+    u32 v[4] = { 0 };
     field_t f;
     while (pb_next(&p, end, &f)) { if (f.no == 1) id = (u32)f.v; else if (f.no == 3 && f.kind == 2) { data = f.p; len = f.n; } }
     if (!data) return;
@@ -106,12 +114,27 @@ static void take_event(const u8* p, u32 n, news_t* w)
         w->found = c;
     }
     if (id == EV_DATA) {
+        int m[3];
         while (pb_next(&p, end, &f)) if (f.no == 2 && f.kind == 0) mark = (u32)f.v; else if (f.no == 1) {
-            if (f.kind == 5 && k < 3) v[k++] = milli((u32)f.v);
-            if (f.kind == 2) for (i = 0; i + 4 <= f.n && k < 3; i += 4) v[k++] = milli(rd32(f.p + i));
+            if (f.kind == 5 && k < 4) v[k++] = (u32)f.v;
+            if (f.kind == 2) for (i = 0; i + 4 <= f.n && k < 4; i += 4) v[k++] = rd32(f.p + i);
         }
+        for (i = 0; i < 3; i++) m[i] = milli(v[i]);
+        if (k >= 3) { w->any++; w->n = k; w->mark = mark; for (i = 0; i < 4; i++) w->raw[i] = v[i]; }
         if (!mark) w->unsure++;
-        else if (k == 3 && v[0] != NO_NUMBER && v[1] != NO_NUMBER && v[2] != NO_NUMBER) { w->samples++; for (i = 0; i < 3; i++) w->v[i] = v[i]; }
+        else if (k >= 3 && m[0] != NO_NUMBER && m[1] != NO_NUMBER && m[2] != NO_NUMBER) { w->samples++; for (i = 0; i < 3; i++) w->v[i] = m[i]; }
+    }
+    if (id == EV_CAL) {
+        u32 b = 0, c = 0, bias[3] = { 0 }, mat[9] = { 0 };
+        mark = 0;
+        while (pb_next(&p, end, &f)) {
+            if (f.no == 4 && f.kind == 0) mark = (u32)f.v;
+            if (f.no == 1 && f.kind == 5 && b < 3) bias[b++] = (u32)f.v;
+            if (f.no == 1 && f.kind == 2) for (i = 0; i + 4 <= f.n && b < 3; i += 4) bias[b++] = rd32(f.p + i);
+            if (f.no == 3 && f.kind == 5 && c < 9) mat[c++] = (u32)f.v;
+            if (f.no == 3 && f.kind == 2) for (i = 0; i + 4 <= f.n && c < 9; i += 4) mat[c++] = rd32(f.p + i);
+        }
+        if (b == 3) { w->cal++; w->cal_mark = mark; for (i = 0; i < 3; i++) w->bias[i] = bias[i]; for (i = 0; i < 9; i++) w->mat[i] = mat[i]; w->mat_n = c; }
     }
 }
 /* one message of the hub: what is new in it. found starts as -1 */
@@ -129,45 +152,61 @@ static void msg_read(const u8* a, u32 n, news_t* w)
         if (a[0] == 4 && t == 2 && (msg == 0x21 || msg == 0x22) && len >= 4) {
             u32 skip = msg == 0x22 && rd16(a + p) != len - 2 ? 4 : 2;
             const u8* q = a + p + skip; const u8* end = a + p + len; field_t f;
-            while (pb_next(&q, end, &f)) if (f.no == 2 && f.kind == 2) take_event(f.p, f.n, w);
+            while (pb_next(&q, end, &f)) {
+                if (f.no == 1 && f.kind == 2) { const u8* s = f.p; const u8* se = f.p + f.n; field_t g; while (pb_next(&s, se, &g)) { if (g.no == 1) w->from.lo = g.v; else if (g.no == 2) w->from.hi = g.v; } }
+                if (f.no == 2 && f.kind == 2) take_event(f.p, f.n, w);
+            }
         }
         p += len;
     }
 }
 
-/* ------------------------------------------------ the sensor as Windows sees it (HID sensor page, 3D accelerometer) ------------------------------------------------ */
+/* ------------------------------------------------ the sensors as Windows sees them (HID sensor page) ------------------------------------------------ */
 #define REP_ID 1
 #define STEP_MS_MIN 10u
 #define LIST8(u) 0x0A, (u) & 255, (u) >> 8
 #define SELECT(usage, last, bits) 0x0A, (usage) & 255, (usage) >> 8, 0x15, 1, 0x25, (last), 0x75, 8, 0x95, 1, 0xA1, 2
 /* selectors count from 1, as Windows' sensor driver wants it */
-static const u8 g_desc[] = {
-    0x05, 0x20, 0x09, 0x73, 0xA1, 0x00, 0x85, REP_ID, 0x05, 0x20,
-    /* settings */
-    SELECT(0x0309, 3, 8), LIST8(0x0830), LIST8(0x0831), LIST8(0x0832), 0xB1, 0x00, 0xC0,                                                                   /* built in / attached / external */
-    SELECT(0x0316, 6, 8), LIST8(0x0840), LIST8(0x0841), LIST8(0x0842), LIST8(0x0843), LIST8(0x0844), LIST8(0x0845), 0xB1, 0x00, 0xC0,                       /* which reports */
-    SELECT(0x0319, 6, 8), LIST8(0x0850), LIST8(0x0851), LIST8(0x0852), LIST8(0x0853), LIST8(0x0854), LIST8(0x0855), 0xB1, 0x00, 0xC0,                       /* power */
-    SELECT(0x0201, 7, 8), LIST8(0x0800), LIST8(0x0801), LIST8(0x0802), LIST8(0x0803), LIST8(0x0804), LIST8(0x0805), LIST8(0x0806), 0xB1, 0x00, 0xC0,        /* state */
-    0x0A, 0x0E, 0x03, 0x15, 0, 0x27, 0xFF, 0xFF, 0xFF, 0x7F, 0x75, 32, 0x95, 1, 0x55, 0, 0xB1, 0x02,                                                       /* time between reports, ms */
-    0x0A, 0x04, 0x03, 0x15, 0, 0x27, 0xFF, 0xFF, 0xFF, 0x7F, 0x75, 32, 0x95, 1, 0x55, 0, 0xB1, 0x02,                                                       /* the shortest possible */
-    0x0A, 0x52, 0x14, 0x15, 0, 0x27, 0xFF, 0xFF, 0, 0, 0x75, 16, 0x95, 1, 0x55, 0x0D, 0xB1, 0x02,                                                          /* smallest change, 0.001 g */
-    0x0A, 0x52, 0x24, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 0x0D, 0xB1, 0x02,                                                       /* largest value */
-    0x0A, 0x52, 0x34, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 0x0D, 0xB1, 0x02,                                                       /* smallest value */
-    /* report */
-    SELECT(0x0201, 7, 8), LIST8(0x0800), LIST8(0x0801), LIST8(0x0802), LIST8(0x0803), LIST8(0x0804), LIST8(0x0805), LIST8(0x0806), 0x81, 0x00, 0xC0,
-    SELECT(0x0202, 6, 8), LIST8(0x0810), LIST8(0x0811), LIST8(0x0812), LIST8(0x0813), LIST8(0x0814), LIST8(0x0815), 0x81, 0x00, 0xC0,
-    0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 0x0D,
-    0x0A, 0x53, 0x04, 0x81, 0x02, 0x0A, 0x54, 0x04, 0x81, 0x02, 0x0A, 0x55, 0x04, 0x81, 0x02,
-    0xC0
-};
+#define HEAD(usage) 0x05, 0x20, INNER(usage)
+#define INNER(usage) \
+    0x09, (usage), 0xA1, 0x00, 0x85, REP_ID, 0x05, 0x20, \
+    SELECT(0x0309, 3, 8), LIST8(0x0830), LIST8(0x0831), LIST8(0x0832), 0xB1, 0x00, 0xC0, \
+    SELECT(0x0316, 6, 8), LIST8(0x0840), LIST8(0x0841), LIST8(0x0842), LIST8(0x0843), LIST8(0x0844), LIST8(0x0845), 0xB1, 0x00, 0xC0, \
+    SELECT(0x0319, 6, 8), LIST8(0x0850), LIST8(0x0851), LIST8(0x0852), LIST8(0x0853), LIST8(0x0854), LIST8(0x0855), 0xB1, 0x00, 0xC0, \
+    SELECT(0x0201, 7, 8), LIST8(0x0800), LIST8(0x0801), LIST8(0x0802), LIST8(0x0803), LIST8(0x0804), LIST8(0x0805), LIST8(0x0806), 0xB1, 0x00, 0xC0, \
+    0x0A, 0x0E, 0x03, 0x15, 0, 0x27, 0xFF, 0xFF, 0xFF, 0x7F, 0x75, 32, 0x95, 1, 0x55, 0, 0xB1, 0x02, \
+    0x0A, 0x04, 0x03, 0x15, 0, 0x27, 0xFF, 0xFF, 0xFF, 0x7F, 0x75, 32, 0x95, 1, 0x55, 0, 0xB1, 0x02
+    /* above: what it is; built in / attached / external; which reports; power; state; time between reports, ms; the shortest possible */
+/* smallest change, largest and smallest value of a data field; the exponents are 4 bits wide, 0x0D = 0.001 */
+#define LIMITS(field, e_change, e_range) \
+    0x0A, (field) & 255, 0x10 | (field) >> 8, 0x15, 0, 0x27, 0xFF, 0xFF, 0, 0, 0x75, 16, 0x95, 1, 0x55, (e_change), 0xB1, 0x02, \
+    0x0A, (field) & 255, 0x20 | (field) >> 8, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, (e_range), 0xB1, 0x02, \
+    0x0A, (field) & 255, 0x30 | (field) >> 8, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, (e_range), 0xB1, 0x02
+#define STATE_EVENT \
+    SELECT(0x0201, 7, 8), LIST8(0x0800), LIST8(0x0801), LIST8(0x0802), LIST8(0x0803), LIST8(0x0804), LIST8(0x0805), LIST8(0x0806), 0x81, 0x00, 0xC0, \
+    SELECT(0x0202, 6, 8), LIST8(0x0810), LIST8(0x0811), LIST8(0x0812), LIST8(0x0813), LIST8(0x0814), LIST8(0x0815), 0x81, 0x00, 0xC0
+#define ACCURACY SELECT(0x0488, 3, 8), LIST8(0x08E0), LIST8(0x08E1), LIST8(0x08E2), 0x81, 0x00, 0xC0
+#define FIELD(u) 0x0A, (u) & 255, (u) >> 8, 0x81, 0x02
+static const u8 g_desc[] = { HEAD(0x73), LIMITS(0x0452, 0x0D, 0x0D), STATE_EVENT,
+    0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 0x0D, FIELD(0x0453), FIELD(0x0454), FIELD(0x0455), 0xC0 };                                  /* 0.001 g */
+static const u8 g_desc_gyro[] = { HEAD(0x76), LIMITS(0x0456, 0x0D, 0), STATE_EVENT,
+    0x17, 0x01, 0, 0, 0x80, 0x27, 0xFF, 0xFF, 0xFF, 0x7F, 0x75, 32, 0x95, 1, 0x55, 0x0D, FIELD(0x0457), FIELD(0x0458), FIELD(0x0459), 0xC0 };               /* 0.001 degrees per second */
+/* Windows' driver takes 0xC2 (magnetometer) only inside a collection of sensors (0x01); as 0x83 (compass) it would be a type that today's programs no longer look for */
+static const u8 g_desc_mag[] = { 0x05, 0x20, 0x09, 0x01, 0xA1, 0x01, INNER(0xC2), LIMITS(0x0484, 0, 0), STATE_EVENT,
+    0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 1, 0x55, 0, FIELD(0x0485), FIELD(0x0486), FIELD(0x0487), ACCURACY, 0xC0, 0xC0 };                     /* milligauss */
+static const u8 g_desc_rot[] = { HEAD(0x8A), LIMITS(0x0483, 0x0C, 0), STATE_EVENT,
+    0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 16, 0x95, 4, 0x55, 0x0C, FIELD(0x0483), ACCURACY, 0xC0 };                                                      /* x y z w, 0.0001 */
 #pragma pack(push, 1)
 typedef struct { u8 id, connection, reporting, power, state; u32 step_ms, step_min; u16 change; short top, bottom; } feature_t;
 typedef struct { u8 id, state, event; short x, y, z; } report_t;
+typedef struct { u8 id, state, event; int x, y, z; } gyro_t;
+typedef struct { u8 id, state, event; short x, y, z; u8 accuracy; } mag_t;
+typedef struct { u8 id, state, event; short q[4]; u8 accuracy; } rot_t;
+typedef union { u8 b[16]; report_t acc; gyro_t gyro; mag_t mag; rot_t rot; } any_t;
 #pragma pack(pop)
 #define STATE_READY 2
 #define STATE_NO_DATA 4
 #define EVENT_DATA 4
-static const feature_t g_first = { REP_ID, 1, 1, 5, STATE_READY, 100, STEP_MS_MIN, 20, 16000, -16000 };
 
 /* does Windows want values now? */
 static int wanted(const feature_t* f) { return (f->reporting == 2 || f->reporting == 3 || f->reporting == 5 || f->reporting == 6) && f->power >= 1 && f->power <= 3; }
@@ -198,4 +237,91 @@ static int far_enough(const report_t* a, const report_t* b, u32 change)
 {
     int x = a->x - b->x, y = a->y - b->y, z = a->z - b->z, c = (int)change;
     return x >= c || -x >= c || y >= c || -y >= c || z >= c || -z >= c;
+}
+
+/* ------------------------------------------------ the other sensors ------------------------------------------------ */
+enum { K_ACC, K_GYRO, K_MAG, K_ROT, KINDS };
+#define SOURCES 2u
+typedef struct { const char* name; int change; } source_t;                                 /* change = 1: tells its offset, only when that changes */
+typedef struct { const char* name; const u8* desc; u16 desc_n, size; feature_t first; u32 n; source_t src[SOURCES]; } kind_t;
+/* the first source is the sensor itself. As in Android: gyroscope and magnetometer minus the offset that the hub works out while the phone is in use; the orientation is the hub's own "rotation
+ * vector" (all three together). Windows makes its compass and inclinometer from the orientation */
+static const kind_t g_kind[KINDS] = {
+    { "motion",      g_desc,      sizeof(g_desc),      sizeof(report_t), { REP_ID, 1, 1, 5, STATE_READY, 100, STEP_MS_MIN, 20, 16000, -16000 }, 1, { { "accel", 0 } } },
+    { "gyroscope",   g_desc_gyro, sizeof(g_desc_gyro), sizeof(gyro_t),   { REP_ID, 1, 1, 5, STATE_READY, 100, STEP_MS_MIN, 500, 2000, -2000 },  2, { { "gyro", 0 }, { "gyro_cal", 1 } } },
+    { "magnetometer", g_desc_mag,  sizeof(g_desc_mag),  sizeof(mag_t),    { REP_ID, 1, 1, 5, STATE_READY, 100, STEP_MS_MIN, 10, 30000, -30000 }, 2, { { "mag", 0 }, { "mag_cal", 1 } } },
+    { "orientation", g_desc_rot,  sizeof(g_desc_rot),  sizeof(rot_t),    { REP_ID, 1, 1, 5, STATE_READY, 100, STEP_MS_MIN, 50, 1, -1 },         1, { { "rotv", 0 } } },
+};
+typedef struct { int bias[3], mat[9]; u32 has_mat, mark; } keep_t;                           /* bias: gyroscope 0.000001 rad/s, magnetometer 0.0001 uT; mat 0.000001 */
+
+static u32 rate_for(u32 kind, const feature_t* f) { u32 s = step_of(f); return kind == K_MAG ? (s >= 50 ? 20 : s >= 20 ? 50 : 100) : rate_of(f); }
+static short to_short(long long v) { return (short)(v > 32767 ? 32767 : v < -32767 ? -32767 : v); }
+static long long div_near(long long a, long long b) { return (a + (a < 0 ? -b / 2 : b / 2)) / b; }
+/* the hub's rotation x y z w (phone -> east, north, up), 0.0001. 0 = damaged */
+static int quat(const news_t* w, int* q)
+{
+    long long s = 0;
+    u32 i;
+    if (w->n < 4) return 0;
+    for (i = 0; i < 4; i++) { q[i] = fixed(w->raw[i], 10000); if (q[i] > 10100 || q[i] < -10100) return 0; s += (long long)q[i] * q[i]; }
+    return s > 98000000 && s < 102000000;
+}
+static u8 accuracy_of(u32 mark) { return (u8)(mark >= 3 ? 3 : mark == 2 ? 2 : 1); }
+static void empty_report(u32 kind, any_t* r)
+{
+    u32 i;
+    for (i = 0; i < sizeof(*r); i++) r->b[i] = 0;
+    r->b[0] = REP_ID; r->b[1] = STATE_NO_DATA; r->b[2] = 1;
+    if (kind == K_MAG) r->mag.accuracy = 1;
+    if (kind == K_ROT) { r->rot.accuracy = 1; r->rot.q[3] = 10000; }
+}
+/* takes in what source src said. 1 = r is a new report */
+static int sense(u32 kind, u32 src, const news_t* w, keep_t* k, any_t* r)
+{
+    int q[4], v[3];
+    u32 i, j;
+    if (g_kind[kind].src[src].change) {
+        u32 unit = kind == K_GYRO ? 1000000u : 10000u;
+        if (!w->cal) return 0;
+        for (i = 0; i < 3; i++) if ((v[i] = fixed(w->bias[i], unit)) == NO_NUMBER) return 0;
+        for (i = 0; i < 3; i++) k->bias[i] = v[i];
+        k->has_mat = w->mat_n == 9; k->mark = w->cal_mark;
+        for (i = 0; i < 9; i++) if ((k->mat[i] = fixed(w->mat[i], 1000000)) == NO_NUMBER) k->has_mat = 0;
+        return 0;
+    }
+    if (kind == K_ACC) { if (!w->samples) return 0; empty_report(kind, r); report_fill(&r->acc, w->v, EVENT_DATA); return 1; }
+    if (!w->any) return 0;
+    empty_report(kind, r); r->b[1] = STATE_READY; r->b[2] = EVENT_DATA;
+    if (kind == K_ROT) {
+        if (!quat(w, q)) return 0;
+        for (i = 0; i < 4; i++) r->rot.q[i] = (short)q[i];
+        r->rot.accuracy = accuracy_of(w->mark);
+        return 1;
+    }
+    for (i = 0; i < 3; i++) if ((v[i] = fixed(w->raw[i], kind == K_GYRO ? 1000000u : 10000u)) == NO_NUMBER) return 0;
+    for (i = 0; i < 3; i++) v[i] -= k->bias[i];
+    if (kind == K_GYRO) {
+        if (!w->mark) return 0;                                                             /* the first ones after each change of speed */
+        r->gyro.x = (int)div_near(v[0] * 5729578LL, 100000000); r->gyro.y = (int)div_near(v[1] * 5729578LL, 100000000); r->gyro.z = (int)div_near(v[2] * 5729578LL, 100000000);
+        return 1;
+    }
+    if (k->has_mat) {
+        long long m[3] = { 0 };
+        for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) m[i] += (long long)k->mat[3 * i + j] * v[j];
+        for (i = 0; i < 3; i++) v[i] = (int)div_near(m[i], 1000000);
+    }
+    r->mag.x = to_short(div_near(v[0], 1000)); r->mag.y = to_short(div_near(v[1], 1000)); r->mag.z = to_short(div_near(v[2], 1000));       /* 1 uT = 10 milligauss */
+    r->mag.accuracy = accuracy_of(k->mark);
+    return 1;
+}
+static int apart(long long a, long long b, u32 change) { return a - b >= (long long)change || b - a >= (long long)change; }
+/* is a far enough from the last report b for what Windows wants? */
+static int news_enough(u32 kind, const any_t* a, const any_t* b, u32 change)
+{
+    u32 i;
+    if (a->b[1] != b->b[1]) return 1;
+    if (kind == K_ACC) return far_enough(&a->acc, &b->acc, change);
+    if (kind == K_GYRO) return apart(a->gyro.x, b->gyro.x, change) || apart(a->gyro.y, b->gyro.y, change) || apart(a->gyro.z, b->gyro.z, change);
+    if (kind == K_ROT) { for (i = 0; i < 4; i++) if (apart(a->rot.q[i], b->rot.q[i], change)) return 1; return a->rot.accuracy != b->rot.accuracy; }
+    return a->mag.accuracy != b->mag.accuracy || apart(a->mag.x, b->mag.x, change) || apart(a->mag.y, b->mag.y, change) || apart(a->mag.z, b->mag.z, change);
 }

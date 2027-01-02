@@ -1,9 +1,10 @@
-/* f6sns - the Poco F6's motion sensor for Windows.
+/* f6sns - the Poco F6's sensors for Windows: motion, gyroscope, magnetometer, orientation.
  *
- * The sensor belongs to the sensor hub in the audio processor (f6rpc gives the hub its settings files). This driver asks the hub for it, over Qualcomm's own
- * message router (qcipcrouter, \\.\IPC, the same calls as its qsocketipcrum.dll), and shows it to Windows as a HID accelerometer through Microsoft's virtual
+ * They belong to the sensor hub in the audio processor (f6rpc gives the hub its settings files). This driver asks the hub for them, over Qualcomm's own
+ * message router (qcipcrouter, \\.\IPC, the same calls as its qsocketipcrum.dll), and shows each to Windows as a HID sensor through Microsoft's virtual
  * HID framework; Windows' own SensorsHidClassDriver does the rest, screen rotation included.
- * The hub only measures while Windows wants values. The router is closed otherwise, and before the whole system goes down. Log: C:\f6dev\logs\f6sns.log. */
+ * Each sensor has its own thread and its own connection, so none waits for another. The hub only measures what Windows wants at the moment, and nothing while the
+ * screen is off: a program that forgot to close a sensor would keep the phone awake all night. The router is closed otherwise, and before the whole system goes down. Log: C:\f6dev\logs\f6sns.log. */
 #include <ntifs.h>
 #include <wdf.h>
 #include <ntstrsafe.h>
@@ -30,21 +31,29 @@ static KSTART_ROUTINE worker;
 static CALLBACK_FUNCTION on_system;
 static EVT_VHF_ASYNC_OPERATION on_get, on_set, on_input;
 
-static KEVENT g_stop_ev, g_kick_ev, g_idle_ev;
-static HANDLE g_io_h;                                     /* the calls to the router take the event as a handle */
-static PKEVENT g_io_ev;
-static KSPIN_LOCK g_lock;                                 /* g_feat, g_last */
-static feature_t g_feat;
-static report_t g_last;
-static volatile LONG g_away;
-static PVOID g_thread, g_pow_cb;
-static VHFHANDLE g_vhf;
-static HANDLE g_ipc;
-static UCHAR* g_buf;                                      /* ROOM to receive, 256 to send */
-static IO_STATUS_BLOCK g_io;
-static LARGE_INTEGER g_from;                              /* always 0: a handle like this wants a position */
-static ULONG g_node, g_port;
-static USHORT g_tx;
+typedef struct {
+    u32 kind;
+    KEVENT kick_ev, idle_ev;
+    HANDLE io_h;                                          /* the calls to the router take the event as a handle */
+    PKEVENT io_ev;
+    KSPIN_LOCK lock;                                      /* feat, last */
+    feature_t feat;
+    any_t last;
+    PVOID thread;
+    VHFHANDLE vhf;
+    HANDLE ipc;
+    UCHAR* buf;                                           /* ROOM to receive, 256 to send */
+    IO_STATUS_BLOCK io;
+    LARGE_INTEGER from;                                   /* always 0: a handle like this wants a position */
+    ULONG node, port;
+    USHORT tx;
+} sen_t;
+static sen_t g_s[KINDS];
+static KEVENT g_stop_ev;
+static volatile LONG g_away, g_dark;                      /* the system goes down; the screen is off */
+static PVOID g_pow_cb, g_dark_cb;
+/* tells Windows the virtual devices apart; the motion sensor keeps the one it always had (none) */
+static WCHAR g_id[KINDS][39] = { L"", L"{F6A10002-5343-4E53-8635-000000000001}", L"{F6A10003-5343-4E53-8635-000000000001}", L"{F6A10004-5343-4E53-8635-000000000001}" };
 
 static VOID say(_In_z_ _Printf_format_string_ PCSTR fmt, ...)
 {
@@ -78,238 +87,300 @@ static VOID say(_In_z_ _Printf_format_string_ PCSTR fmt, ...)
 
 /* ------------------------------------------------ the router ------------------------------------------------ */
 /* waits for the running call; ms = 0: for ever. kick: a change in what Windows wants ends it too. A call that is given up is really over afterwards */
-static NTSTATUS io_end(NTSTATUS st, ULONG ms, BOOLEAN kick)
+static NTSTATUS io_end(sen_t* s, NTSTATUS st, ULONG ms, BOOLEAN kick)
 {
-    PVOID ev[3] = { g_io_ev, &g_stop_ev, &g_kick_ev };
+    PVOID ev[3] = { s->io_ev, &g_stop_ev, &s->kick_ev };
     LARGE_INTEGER d;
     IO_STATUS_BLOCK x;
     if (st != STATUS_PENDING) return st;
     d.QuadPart = -10000LL * ms;
     st = KeWaitForMultipleObjects(kick ? 3 : 2, ev, WaitAny, Executive, KernelMode, FALSE, ms ? &d : NULL, NULL);
-    if (st == STATUS_WAIT_0) return g_io.Status;
-    (VOID)ZwCancelIoFileEx(g_ipc, &g_io, &x);
-    KeWaitForSingleObject(g_io_ev, Executive, KernelMode, FALSE, NULL);
-    if (NT_SUCCESS(g_io.Status)) return g_io.Status;                                   /* it was just done */
+    if (st == STATUS_WAIT_0) return s->io.Status;
+    (VOID)ZwCancelIoFileEx(s->ipc, &s->io, &x);
+    KeWaitForSingleObject(s->io_ev, Executive, KernelMode, FALSE, NULL);
+    if (NT_SUCCESS(s->io.Status)) return s->io.Status;                                   /* it was just done */
     return st == STATUS_TIMEOUT ? STATUS_IO_TIMEOUT : STATUS_CANCELLED;
 }
-static NTSTATUS ctl(ULONG code, PVOID in, ULONG in_n, PVOID out, ULONG out_n, ULONG ms, BOOLEAN kick)
+static NTSTATUS ctl(sen_t* s, ULONG code, PVOID in, ULONG in_n, PVOID out, ULONG out_n, ULONG ms, BOOLEAN kick)
 {
-    KeClearEvent(g_io_ev);
-    return io_end(ZwDeviceIoControlFile(g_ipc, g_io_h, NULL, NULL, &g_io, code, in, in_n, out, out_n), ms, kick);
+    KeClearEvent(s->io_ev);
+    return io_end(s, ZwDeviceIoControlFile(s->ipc, s->io_h, NULL, NULL, &s->io, code, in, in_n, out, out_n), ms, kick);
 }
-static VOID ipc_close(VOID) { if (g_ipc) { ZwClose(g_ipc); g_ipc = NULL; } }
-static NTSTATUS ipc_open(VOID)
+static VOID ipc_close(sen_t* s) { if (s->ipc) { ZwClose(s->ipc); s->ipc = NULL; } }
+static NTSTATUS ipc_open(sen_t* s)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\IPC");
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK io;
-    ULONG* r = (ULONG*)g_buf;
+    ULONG* r = (ULONG*)s->buf;
     ULONG ask[4] = { HUB_SERVICE, 1, 0, 8 };
     NTSTATUS st;
     InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
-    st = ZwCreateFile(&g_ipc, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &io, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, NULL, 0);
-    if (!NT_SUCCESS(st)) { g_ipc = NULL; return st; }
-    st = ctl(IO_NEW_SOCKET, NULL, 0, NULL, 0, 2000, FALSE);
+    st = ZwCreateFile(&s->ipc, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &io, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, NULL, 0);
+    if (!NT_SUCCESS(st)) { s->ipc = NULL; return st; }
+    st = ctl(s, IO_NEW_SOCKET, NULL, 0, NULL, 0, 2000, FALSE);
     if (!NT_SUCCESS(st)) return st;
     RtlZeroMemory(r, 8 + 16 * 8);
-    st = ctl(IO_FIND, ask, sizeof(ask), r, 8 + 16 * 8, 2000, FALSE);
+    st = ctl(s, IO_FIND, ask, sizeof(ask), r, 8 + 16 * 8, 2000, FALSE);
     if (!NT_SUCCESS(st)) return st;
     if (!r[1]) return STATUS_NOT_FOUND;                                                  /* the hub is not up yet */
-    g_node = r[4]; g_port = r[5];
+    s->node = r[4]; s->port = r[5];
     return STATUS_SUCCESS;
 }
-static NTSTATUS ask(const suid_t* s, ULONG id, const UCHAR* pay, ULONG n)
+static NTSTATUS ask(sen_t* s, const suid_t* who, ULONG id, const UCHAR* pay, ULONG n)
 {
-    ULONG* b = (ULONG*)(g_buf + ROOM);
-    ULONG len = msg_make((UCHAR*)(b + 2), 248, ++g_tx, s, id, pay, n);
+    ULONG* b = (ULONG*)(s->buf + ROOM);
+    ULONG len = msg_make((UCHAR*)(b + 2), 248, ++s->tx, who, id, pay, n);
+    LARGE_INTEGER d;
+    NTSTATUS st;
+    ULONG i;
     if (!len) return STATUS_INVALID_PARAMETER;
-    b[0] = g_node; b[1] = g_port;
-    KeClearEvent(g_io_ev);
-    return io_end(ZwWriteFile(g_ipc, g_io_h, NULL, NULL, &g_io, b, len + 8, &g_from, NULL), 2000, FALSE);
+    b[0] = s->node; b[1] = s->port;
+    d.QuadPart = -10000LL * 10;
+    for (i = 0;; i++) {                                                                  /* right after another message the router may answer "busy, try again" */
+        KeClearEvent(s->io_ev);
+        st = io_end(s, ZwWriteFile(s->ipc, s->io_h, NULL, NULL, &s->io, b, len + 8, &s->from, NULL), 2000, FALSE);
+        if (st != STATUS_DEVICE_BUSY || i == 100 || KeWaitForSingleObject(&g_stop_ev, Executive, KernelMode, FALSE, &d) == STATUS_SUCCESS) break;
+    }
+    if (i) say("%s: the router was busy, %u more tries: %08X", g_kind[s->kind].name, i, st);
+    return st;
 }
 /* the next message of the hub; other senders are ignored */
-static NTSTATUS hear(news_t* w, ULONG ms, BOOLEAN kick)
+static NTSTATUS hear(sen_t* s, news_t* w, ULONG ms, BOOLEAN kick)
 {
-    const ULONG* b = (const ULONG*)g_buf;
-    NTSTATUS st = ctl(IO_WAIT_DATA, NULL, 0, NULL, 0, ms, kick);
+    const ULONG* b = (const ULONG*)s->buf;
+    NTSTATUS st = ctl(s, IO_WAIT_DATA, NULL, 0, NULL, 0, ms, kick);
     ULONG n;
     RtlZeroMemory(w, sizeof(*w));
     w->found = -1;
     if (!NT_SUCCESS(st)) return st;
-    n = (ULONG)g_io.Information;
+    n = (ULONG)s->io.Information;
     if (n <= 8 || n > ROOM) return STATUS_INVALID_BUFFER_SIZE;
-    KeClearEvent(g_io_ev);
-    st = io_end(ZwReadFile(g_ipc, g_io_h, NULL, NULL, &g_io, g_buf, n, &g_from, NULL), 2000, FALSE);
+    KeClearEvent(s->io_ev);
+    st = io_end(s, ZwReadFile(s->ipc, s->io_h, NULL, NULL, &s->io, s->buf, n, &s->from, NULL), 2000, FALSE);
     if (!NT_SUCCESS(st)) return st;
-    n = (ULONG)g_io.Information;
-    if (n > 8 && b[0] == g_node && b[1] == g_port) msg_read(g_buf + 8, n - 8, w);
+    n = (ULONG)s->io.Information;
+    if (n > 8 && b[0] == s->node && b[1] == s->port) msg_read(s->buf + 8, n - 8, w);
     return STATUS_SUCCESS;
 }
 
 /* ------------------------------------------------ measuring ------------------------------------------------ */
-static VOID feat(feature_t* f) { KIRQL q; KeAcquireSpinLock(&g_lock, &q); *f = g_feat; KeReleaseSpinLock(&g_lock, q); }
-static BOOLEAN over(VOID) { return g_away || KeReadStateEvent(&g_stop_ev) != 0; }
+static VOID feat(sen_t* s, feature_t* f) { KIRQL q; KeAcquireSpinLock(&s->lock, &q); *f = s->feat; KeReleaseSpinLock(&s->lock, q); }
+static BOOLEAN over(VOID) { return g_away || g_dark || KeReadStateEvent(&g_stop_ev) != 0; }
 static ULONG now_ms(VOID) { return (ULONG)(KeQueryInterruptTime() / 10000); }
-static VOID show(const report_t* r)
+static VOID show(sen_t* s, const any_t* r)
 {
     HID_XFER_PACKET p;
-    report_t c = *r;
+    any_t c = *r;
     KIRQL q;
-    KeAcquireSpinLock(&g_lock, &q); g_last = *r; KeReleaseSpinLock(&g_lock, q);
-    p.reportBuffer = (PUCHAR)&c; p.reportBufferLen = sizeof(c); p.reportId = REP_ID;
-    (VOID)VhfReadReportSubmit(g_vhf, &p);
+    KeAcquireSpinLock(&s->lock, &q); s->last = *r; KeReleaseSpinLock(&s->lock, q);
+    p.reportBuffer = c.b; p.reportBufferLen = g_kind[s->kind].size; p.reportId = REP_ID;
+    (VOID)VhfReadReportSubmit(s->vhf, &p);
+}
+static VOID say_first(u32 kind, const any_t* r)
+{
+    if (kind == K_ACC) say("first value: %d %d %d thousandths of g", r->acc.x, r->acc.y, r->acc.z);
+    if (kind == K_GYRO) say("first value: %d %d %d thousandths of a degree per second", r->gyro.x, r->gyro.y, r->gyro.z);
+    if (kind == K_MAG) say("first value: %d %d %d milligauss, accuracy %u", r->mag.x, r->mag.y, r->mag.z, r->mag.accuracy);
+    if (kind == K_ROT) say("first value: %d %d %d %d, accuracy %u", r->rot.q[0], r->rot.q[1], r->rot.q[2], r->rot.q[3], r->rot.accuracy);
 }
 /* finds the sensor and passes its values on as long as Windows wants them. FALSE = it did not work, try again later */
-static BOOLEAN session(BOOLEAN tell)
+static BOOLEAN session(sen_t* s, BOOLEAN tell)
 {
     static const suid_t lookup = { SUID_LOOKUP, SUID_LOOKUP };
+    const kind_t* k = &g_kind[s->kind];
     UCHAR pay[64];
-    suid_t s = { 0 };
+    suid_t id[SOURCES] = { 0 };
     news_t w = { 0 };
+    keep_t keep = { 0 };
     feature_t f;
-    report_t r, sent = { 0 };
-    ULONG rate = 0, t0, last, last_sent = 0, total = 0, unsure = 0, low = 0, i;
+    any_t r, sent = { 0 };
+    ULONG rate = 0, t0, last, last_sent = 0, total = 0, unsure = 0, low = 0, i, j;
     BOOLEAN ok = FALSE;
-    NTSTATUS st = ipc_open();
-    if (!NT_SUCCESS(st)) { if (tell) say("the hub is not there: %08X", st); goto out; }
-    st = ask(&lookup, MSG_FIND, pay, pay_find(pay, "accel"));
-    for (i = 0, w.found = -1; NT_SUCCESS(st) && w.found < 0 && i < 20; i++) st = hear(&w, 1500, FALSE);
-    if (!NT_SUCCESS(st) || w.found < 1) { if (tell) say("no motion sensor yet: %08X, %d found", st, w.found); goto out; }
-    s = w.suid;
+    NTSTATUS st = ipc_open(s);
+    if (!NT_SUCCESS(st)) { if (tell) say("%s: the hub is not there: %08X", k->name, st); goto out; }
+    for (j = 0; j < k->n; j++) {
+        st = ask(s, &lookup, MSG_FIND, pay, pay_find(pay, k->src[j].name));
+        for (i = 0, w.found = -1; NT_SUCCESS(st) && w.found < 0 && i < 20; i++) st = hear(s, &w, 1500, FALSE);
+        if (!NT_SUCCESS(st) || w.found < 1) { if (tell) say("%s: no %s yet: %08X, %d found", k->name, k->src[j].name, st, w.found); goto out; }
+        id[j] = w.suid;
+    }
+    for (j = 0; j < k->n; j++) if (k->src[j].change) { st = ask(s, &id[j], MSG_CHANGE, NULL, 0); if (!NT_SUCCESS(st)) goto out; }
     t0 = last = now_ms();
     for (;;) {
-        KeClearEvent(&g_kick_ev);
-        feat(&f);
+        KeClearEvent(&s->kick_ev);
+        feat(s, &f);
         if (over() || !wanted(&f)) { ok = TRUE; break; }
         /* faster at once, slower only after 2 s: Windows flips the speed for every single question, and each change costs the first values */
-        if (rate_of(&f) >= rate) low = now_ms();
-        if (rate_of(&f) > rate || (rate_of(&f) < rate && now_ms() - low > 2000)) {
-            rate = rate_of(&f);
-            st = ask(&s, MSG_RATE, pay, pay_rate(pay, rate));
-            say("measuring, %u per second (%u ms, change %u)", rate, f.step_ms, f.change);
+        if (rate_for(s->kind, &f) >= rate) low = now_ms();
+        if (rate_for(s->kind, &f) > rate || (rate_for(s->kind, &f) < rate && now_ms() - low > 2000)) {
+            rate = rate_for(s->kind, &f);
+            for (j = 0, st = STATUS_SUCCESS; j < k->n && NT_SUCCESS(st); j++) if (!k->src[j].change) st = ask(s, &id[j], MSG_RATE, pay, pay_rate(pay, rate));
+            say("%s: measuring, %u per second (%u ms, change %u)", k->name, rate, f.step_ms, f.change);
             if (!NT_SUCCESS(st)) break;
         }
-        st = hear(&w, QUIET_MS, TRUE);
+        st = hear(s, &w, QUIET_MS, TRUE);
         if (st == STATUS_CANCELLED) continue;
         if (!NT_SUCCESS(st)) break;
-        if (w.refused) { say("the hub refuses: %X", w.refused); break; }
-        unsure += w.unsure;
-        if (!w.samples) { if (now_ms() - last > QUIET_MS) { st = STATUS_IO_TIMEOUT; break; } continue; }
-        last = now_ms();
-        report_fill(&r, w.v, EVENT_DATA);
-        if (!total++) say("first value: %d %d %d thousandths of g", r.x, r.y, r.z);
-        if (sent.id && (last - last_sent + 4 < step_of(&f) || !far_enough(&r, &sent, f.change))) continue;
-        show(&r); sent = r; last_sent = last;
+        if (w.refused) { say("%s: the hub refuses: %X", k->name, w.refused); break; }
+        for (j = 0; j < k->n && (w.from.lo != id[j].lo || w.from.hi != id[j].hi); j++) ;
+        if (j == 0) unsure += w.unsure;
+        if (j == 0 && w.any) last = now_ms();
+        if (j == k->n || !sense(s->kind, j, &w, &keep, &r)) { if (now_ms() - last > QUIET_MS) { st = STATUS_IO_TIMEOUT; break; } continue; }
+        if (!total++) say_first(s->kind, &r);
+        if (sent.b[0] && (now_ms() - last_sent + 4 < step_of(&f) || !news_enough(s->kind, &r, &sent, f.change))) continue;
+        show(s, &r); sent = r; last_sent = now_ms();
     }
-    if (ok) { st = ask(&s, MSG_STOP, NULL, 0); say("stopped after %u values in %u ms (%u more were not reliable): %08X", total, now_ms() - t0, unsure, st); }
-    else say("the values stay away: %08X after %u values", st, total);
+    for (j = 0; ok && j < k->n; j++) st = ask(s, &id[j], MSG_STOP, NULL, 0);
+    if (ok) say("%s: stopped after %u values in %u ms (%u more were not reliable): %08X", k->name, total, now_ms() - t0, unsure, st);
+    else say("%s: the values stay away: %08X after %u values", k->name, st, total);
 out:
-    ipc_close();
+    ipc_close(s);
     return ok;
 }
 static VOID worker(PVOID ctx)
 {
-    PVOID ev[2] = { &g_stop_ev, &g_kick_ev };
+    sen_t* s = (sen_t*)ctx;
+    PVOID ev[2] = { &g_stop_ev, &s->kick_ev };
     ULONG failed = 0;
     feature_t f;
     LARGE_INTEGER d;
-    UNREFERENCED_PARAMETER(ctx);
     for (;;) {
         d.QuadPart = -10000LL * (failed ? 2000 : 500);
-        feat(&f);
-        if (KeWaitForMultipleObjects(2, ev, WaitAny, Executive, KernelMode, FALSE, wanted(&f) || g_away ? &d : NULL, NULL) == STATUS_WAIT_0) break;
-        KeClearEvent(&g_kick_ev);
-        feat(&f);
+        feat(s, &f);
+        if (KeWaitForMultipleObjects(2, ev, WaitAny, Executive, KernelMode, FALSE, wanted(&f) && !over() ? &d : NULL, NULL) == STATUS_WAIT_0) break;
+        KeClearEvent(&s->kick_ev);
+        feat(s, &f);
         if (!wanted(&f)) { failed = 0; continue; }
-        KeClearEvent(&g_idle_ev);
-        if (!g_away) { if (session(failed < 3 || failed % 30 == 0)) failed = 0; else failed++; }
-        KeSetEvent(&g_idle_ev, IO_NO_INCREMENT, FALSE);
+        KeClearEvent(&s->idle_ev);
+        if (!over()) { if (session(s, failed < 3 || failed % 30 == 0)) failed = 0; else failed++; }
+        KeSetEvent(&s->idle_ev, IO_NO_INCREMENT, FALSE);
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
+}
+static VOID kick_all(VOID) { ULONG i; for (i = 0; i < KINDS; i++) if (g_s[i].thread) KeSetEvent(&g_s[i].kick_ev, IO_NO_INCREMENT, FALSE); }
+/* GUID_CONSOLE_DISPLAY_STATE: 0 off, 1 on, 2 dimmed. Windows also calls it once right at the start */
+static NTSTATUS on_display(LPCGUID what, PVOID value, ULONG n, PVOID ctx)
+{
+    LONG dark;
+    UNREFERENCED_PARAMETER(what); UNREFERENCED_PARAMETER(ctx);
+    if (!value || n < sizeof(ULONG)) return STATUS_SUCCESS;
+    dark = *(ULONG*)value == 0;
+    if (InterlockedExchange(&g_dark, dark) != dark) kick_all();
+    return STATUS_SUCCESS;
 }
 /* before the first device goes down and after the last one is back */
 static VOID on_system(PVOID ctx, PVOID what, PVOID up)
 {
-    LARGE_INTEGER d;
+    LARGE_INTEGER until;
+    ULONG i, open = 0;
     UNREFERENCED_PARAMETER(ctx);
     if ((ULONG_PTR)what != PO_CB_SYSTEM_STATE_LOCK) return;
     InterlockedExchange(&g_away, up ? 0 : 1);
-    if (!g_thread) return;
-    KeSetEvent(&g_kick_ev, IO_NO_INCREMENT, FALSE);
-    if (up || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
-    d.QuadPart = -10000LL * 6000;
-    say("the system goes down: closed %u", KeWaitForSingleObject(&g_idle_ev, Executive, KernelMode, FALSE, &d) == STATUS_SUCCESS);
+    kick_all();
+    if (up || !g_s[K_ACC].thread || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    KeQuerySystemTime(&until);
+    until.QuadPart += 10000LL * 6000;                                                       /* all together */
+    for (i = 0; i < KINDS; i++) if (g_s[i].thread && KeWaitForSingleObject(&g_s[i].idle_ev, Executive, KernelMode, FALSE, &until) != STATUS_SUCCESS) open++;
+    say("the system goes down: %u still open", open);
 }
 
 /* ------------------------------------------------ what Windows' sensor driver asks ------------------------------------------------ */
 static VOID on_get(PVOID ctx, VHFOPERATIONHANDLE op, PVOID opctx, PHID_XFER_PACKET p)
 {
+    sen_t* s = (sen_t*)ctx;
     NTSTATUS st = STATUS_INVALID_PARAMETER;
-    UNREFERENCED_PARAMETER(ctx); UNREFERENCED_PARAMETER(opctx);
-    if (p->reportId == REP_ID && p->reportBufferLen >= sizeof(feature_t)) { feat((feature_t*)p->reportBuffer); p->reportBufferLen = sizeof(feature_t); st = STATUS_SUCCESS; }
+    UNREFERENCED_PARAMETER(opctx);
+    if (p->reportId == REP_ID && p->reportBufferLen >= sizeof(feature_t)) { feat(s, (feature_t*)p->reportBuffer); p->reportBufferLen = sizeof(feature_t); st = STATUS_SUCCESS; }
     (VOID)VhfAsyncOperationComplete(op, st);
 }
 static VOID on_set(PVOID ctx, VHFOPERATIONHANDLE op, PVOID opctx, PHID_XFER_PACKET p)
 {
+    sen_t* s = (sen_t*)ctx;
     NTSTATUS st = STATUS_INVALID_PARAMETER;
     KIRQL q;
-    UNREFERENCED_PARAMETER(ctx); UNREFERENCED_PARAMETER(opctx);
+    UNREFERENCED_PARAMETER(opctx);
     if (p->reportId == REP_ID && p->reportBufferLen >= sizeof(feature_t)) {
-        KeAcquireSpinLock(&g_lock, &q); feature_set(&g_feat, (const feature_t*)p->reportBuffer); KeReleaseSpinLock(&g_lock, q);
-        KeSetEvent(&g_kick_ev, IO_NO_INCREMENT, FALSE);
+        KeAcquireSpinLock(&s->lock, &q); feature_set(&s->feat, (const feature_t*)p->reportBuffer); KeReleaseSpinLock(&s->lock, q);
+        KeSetEvent(&s->kick_ev, IO_NO_INCREMENT, FALSE);
         st = STATUS_SUCCESS;
     }
     (VOID)VhfAsyncOperationComplete(op, st);
 }
 static VOID on_input(PVOID ctx, VHFOPERATIONHANDLE op, PVOID opctx, PHID_XFER_PACKET p)
 {
+    sen_t* s = (sen_t*)ctx;
     NTSTATUS st = STATUS_INVALID_PARAMETER;
     KIRQL q;
-    UNREFERENCED_PARAMETER(ctx); UNREFERENCED_PARAMETER(opctx);
-    if (p->reportId == REP_ID && p->reportBufferLen >= sizeof(report_t)) {
-        KeAcquireSpinLock(&g_lock, &q); *(report_t*)p->reportBuffer = g_last; KeReleaseSpinLock(&g_lock, q);
-        ((report_t*)p->reportBuffer)->event = 5;                                         /* an answer to a question */
-        p->reportBufferLen = sizeof(report_t); st = STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(opctx);
+    if (p->reportId == REP_ID && p->reportBufferLen >= g_kind[s->kind].size) {
+        any_t c;
+        KeAcquireSpinLock(&s->lock, &q); c = s->last; KeReleaseSpinLock(&s->lock, q);
+        c.b[2] = 5;                                                                          /* event: an answer to a question */
+        RtlCopyMemory(p->reportBuffer, c.b, g_kind[s->kind].size);
+        p->reportBufferLen = g_kind[s->kind].size; st = STATUS_SUCCESS;
     }
     (VOID)VhfAsyncOperationComplete(op, st);
 }
 
 /* ------------------------------------------------ the device ------------------------------------------------ */
-static NTSTATUS evt_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
+static VOID sen_stop(sen_t* s)                            /* g_stop_ev is set */
 {
+    if (s->thread) {
+        KeWaitForSingleObject(s->thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(s->thread);
+        s->thread = NULL;
+    }
+    if (s->vhf) { VhfDelete(s->vhf, TRUE); s->vhf = NULL; }
+}
+static NTSTATUS sen_start(sen_t* s, PDEVICE_OBJECT dev)
+{
+    const kind_t* k = &g_kind[s->kind];
     VHF_CONFIG c;
     HANDLE th;
     NTSTATUS st;
-    UNREFERENCED_PARAMETER(raw); UNREFERENCED_PARAMETER(tr);
-    if (g_thread) return STATUS_SUCCESS;
-    g_feat = g_first;
-    report_fill(&g_last, NULL, 1);
-    KeClearEvent(&g_stop_ev);
-    VHF_CONFIG_INIT(&c, WdfDeviceWdmGetDeviceObject(dev), sizeof(g_desc), (PUCHAR)g_desc);
-    c.VendorID = 0x05C6; c.ProductID = 0xF6A1; c.VersionNumber = 1;
+    s->feat = k->first;
+    empty_report(s->kind, &s->last);
+    VHF_CONFIG_INIT(&c, dev, k->desc_n, (PUCHAR)k->desc);
+    c.VhfClientContext = s;
+    c.VendorID = 0x05C6; c.ProductID = (USHORT)(0xF6A1 + s->kind); c.VersionNumber = 1;
+    if (s->kind != K_ACC) { c.InstanceID = g_id[s->kind]; c.InstanceIDLength = sizeof(g_id[0]); }
     c.EvtVhfAsyncOperationGetFeature = on_get;
     c.EvtVhfAsyncOperationSetFeature = on_set;
     c.EvtVhfAsyncOperationGetInputReport = on_input;
-    st = VhfCreate(&c, &g_vhf);
-    if (!NT_SUCCESS(st)) { g_vhf = NULL; say("no virtual sensor: %08X", st); return st; }
-    st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, worker, NULL);
-    if (NT_SUCCESS(st)) { st = ObReferenceObjectByHandle(th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, &g_thread, NULL); ZwClose(th); }
-    if (NT_SUCCESS(st)) st = VhfStart(g_vhf);
-    say("---- started, %08X", st);
-    if (!NT_SUCCESS(st)) (VOID)evt_release(dev, NULL);
+    st = VhfCreate(&c, &s->vhf);
+    if (!NT_SUCCESS(st)) { s->vhf = NULL; say("%s: no virtual sensor: %08X", k->name, st); return st; }
+    st = PsCreateSystemThread(&th, THREAD_ALL_ACCESS, NULL, NULL, NULL, worker, s);
+    if (NT_SUCCESS(st)) { st = ObReferenceObjectByHandle(th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, &s->thread, NULL); ZwClose(th); }
+    if (NT_SUCCESS(st)) st = VhfStart(s->vhf);
+    say("---- %s started, %08X", k->name, st);
     return st;
+}
+static NTSTATUS evt_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST tr)
+{
+    static const GUID display = { 0x6fe69556, 0x704a, 0x47a0, { 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47 } };
+    NTSTATUS st;
+    ULONG i;
+    UNREFERENCED_PARAMETER(raw); UNREFERENCED_PARAMETER(tr);
+    if (g_s[K_ACC].thread) return STATUS_SUCCESS;
+    KeClearEvent(&g_stop_ev);
+    /* screen rotation hangs on the motion sensor, so only that one decides whether the device works */
+    st = sen_start(&g_s[K_ACC], WdfDeviceWdmGetDeviceObject(dev));
+    if (!NT_SUCCESS(st)) { (VOID)evt_release(dev, NULL); return st; }
+    for (i = K_ACC + 1; i < KINDS; i++) if (!NT_SUCCESS(sen_start(&g_s[i], WdfDeviceWdmGetDeviceObject(dev))) && g_s[i].vhf && !g_s[i].thread) { VhfDelete(g_s[i].vhf, TRUE); g_s[i].vhf = NULL; }
+    st = PoRegisterPowerSettingCallback(WdfDeviceWdmGetDeviceObject(dev), &display, on_display, NULL, &g_dark_cb);
+    if (!NT_SUCCESS(st)) { g_dark_cb = NULL; say("no news about the screen: %08X", st); }
+    return STATUS_SUCCESS;
 }
 static NTSTATUS evt_release(WDFDEVICE dev, WDFCMRESLIST tr)
 {
+    ULONG i;
     UNREFERENCED_PARAMETER(dev); UNREFERENCED_PARAMETER(tr);
-    if (g_thread) {
-        KeSetEvent(&g_stop_ev, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(g_thread, Executive, KernelMode, FALSE, NULL);
-        ObDereferenceObject(g_thread);
-        g_thread = NULL;
-        say("stopped");
-    }
-    if (g_vhf) { VhfDelete(g_vhf, TRUE); g_vhf = NULL; }
+    if (g_dark_cb) { PoUnregisterPowerSettingCallback(g_dark_cb); g_dark_cb = NULL; }
+    InterlockedExchange(&g_dark, 0);
+    KeSetEvent(&g_stop_ev, IO_NO_INCREMENT, FALSE);
+    for (i = 0; i < KINDS; i++) sen_stop(&g_s[i]);
+    say("stopped");
     return STATUS_SUCCESS;
 }
 static NTSTATUS evt_add(WDFDRIVER drv, PWDFDEVICE_INIT init)
@@ -325,9 +396,13 @@ static NTSTATUS evt_add(WDFDRIVER drv, PWDFDEVICE_INIT init)
 }
 static VOID tidy(VOID)
 {
-    if (g_io_ev) { ObDereferenceObject(g_io_ev); g_io_ev = NULL; }
-    if (g_io_h) { ZwClose(g_io_h); g_io_h = NULL; }
-    if (g_buf) { ExFreePoolWithTag(g_buf, TAG); g_buf = NULL; }
+    ULONG i;
+    for (i = 0; i < KINDS; i++) {
+        sen_t* s = &g_s[i];
+        if (s->io_ev) { ObDereferenceObject(s->io_ev); s->io_ev = NULL; }
+        if (s->io_h) { ZwClose(s->io_h); s->io_h = NULL; }
+        if (s->buf) { ExFreePoolWithTag(s->buf, TAG); s->buf = NULL; }
+    }
 }
 static VOID evt_unload(WDFDRIVER drv)
 {
@@ -341,16 +416,21 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT drv, PUNICODE_STRING reg)
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Callback\\PowerState");
     OBJECT_ATTRIBUTES oa;
     PCALLBACK_OBJECT cb;
-    NTSTATUS st;
+    NTSTATUS st = STATUS_SUCCESS;
+    ULONG i;
     KeInitializeEvent(&g_stop_ev, NotificationEvent, FALSE);
-    KeInitializeEvent(&g_kick_ev, NotificationEvent, FALSE);
-    KeInitializeEvent(&g_idle_ev, NotificationEvent, TRUE);
-    KeInitializeSpinLock(&g_lock);
-    g_buf = (UCHAR*)ExAllocatePool2(POOL_FLAG_NON_PAGED, ROOM + 256, TAG);
-    if (!g_buf) return STATUS_INSUFFICIENT_RESOURCES;
     InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
-    st = ZwCreateEvent(&g_io_h, EVENT_ALL_ACCESS, &oa, NotificationEvent, FALSE);
-    if (NT_SUCCESS(st)) st = ObReferenceObjectByHandle(g_io_h, EVENT_ALL_ACCESS, *ExEventObjectType, KernelMode, (PVOID*)&g_io_ev, NULL);
+    for (i = 0; i < KINDS && NT_SUCCESS(st); i++) {
+        sen_t* s = &g_s[i];
+        s->kind = i;
+        KeInitializeEvent(&s->kick_ev, NotificationEvent, FALSE);
+        KeInitializeEvent(&s->idle_ev, NotificationEvent, TRUE);
+        KeInitializeSpinLock(&s->lock);
+        s->buf = (UCHAR*)ExAllocatePool2(POOL_FLAG_NON_PAGED, ROOM + 256, TAG);
+        if (!s->buf) { st = STATUS_INSUFFICIENT_RESOURCES; break; }
+        st = ZwCreateEvent(&s->io_h, EVENT_ALL_ACCESS, &oa, NotificationEvent, FALSE);
+        if (NT_SUCCESS(st)) st = ObReferenceObjectByHandle(s->io_h, EVENT_ALL_ACCESS, *ExEventObjectType, KernelMode, (PVOID*)&s->io_ev, NULL);
+    }
     if (!NT_SUCCESS(st)) { tidy(); return st; }
     WDF_DRIVER_CONFIG_INIT(&k, evt_add);
     k.EvtDriverUnload = evt_unload;

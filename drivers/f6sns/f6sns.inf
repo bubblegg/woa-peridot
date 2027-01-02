@@ -1,4 +1,4 @@
-; f6sns.inf - the motion sensor of the Poco F6 for Windows, ACPI\F6WA0010, \_SB.SNS0
+; f6sns.inf - the sensors of the Poco F6 for Windows (motion, gyroscope, magnetometer, orientation), ACPI\F6WA0010, \_SB.SNS0
 [Version]
 Signature   = "$WINDOWS NT$"
 Class       = System
@@ -54,4 +54,4 @@ KmdfLibraryVersion = 1.33
 [Strings]
 Mfg  = "WoA peridot"
 Disk = "f6sns install disk"
-Desc = "Poco F6 motion sensor"
+Desc = "Poco F6 sensors"

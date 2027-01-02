@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.17
+- **Gyroscope and compass.** Windows now has the phone's gyroscope, magnetometer, compass, orientation and tilt, next to the motion sensor that turns the screen. Apps and web pages can use them.
+  The values come from the phone's own sensor hub, as in Android. Right after a start the compass says itself that it is not exact yet: move the phone around a little.
+- All sensors, the motion sensor included, are now switched off while the screen is off. Before, a program that kept one open could use battery in standby.
+- Sensor driver 1.0.0.12. No new start image.
 ## 2027.1.16
 - **Screen type `n16t_42_02_0a`: made for the black screen after a start.** With 2027.1.15 the noise is gone there, but the screen stayed dark after a start until it was switched off and on
   with the power button. At a start the screen is still running when it gets its reset, and in that state it needs longer before it can be woken than after sleep. Now the driver looks
