@@ -351,6 +351,7 @@ namespace F6Files
                 f.EnableRaisingEvents = true; lock (gate) watch[k] = f;
             }
             catch (ArgumentException) { } catch (IOException) { }                  // folders that may not be watched
+            catch (NotSupportedException) { }                                      // .NET does not watch a folder in the long form of a path. The PC sees it all the same, only without news
         }
         // on a thread of .NET: an error that nobody catches there would end the whole program
         void News(string dir, string name, Action<string> what)
