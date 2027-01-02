@@ -1,5 +1,8 @@
 #!/system/bin/sh
-# Runs in the recovery, started by partition.ps1. Usage: write_gpt.sh check|write|verify|restore    (files from make_gpt.py in /tmp/gpt_new)
+# Runs in the recovery, started by partition.ps1. Usage: write_gpt.sh check|write|look|settle|restore    (files from make_gpt.py in /tmp/gpt_new)
+#   look     which table is on the disk: new, old, mixed (a writing that was broken off between two pieces) or other. Changes nothing
+#   settle   mixed: puts the old table back
+trap "" HUP PIPE      # the cable may come loose: what has begun is finished all the same
 D=/dev/block/sda; W=/tmp/gpt_new
 [ "$(getprop ro.product.device)" = peridot ] && [ "$(id -u)" = 0 ] || { echo "STOP: wrong phone or no root"; exit 1; }
 [ "$(blockdev --getsize64 $D)" = "$(cat $W/disk.txt)" ] && [ "$(blockdev --getss $D)" = 4096 ] || { echo "STOP: another disk"; exit 1; }
@@ -8,6 +11,9 @@ sha() { dd if=$D bs=4096 skip=$1 count=1 2>/dev/null | sha256sum | cut -d' ' -f1
 fsha() { sha256sum $1 | cut -d' ' -f1; }
 same() { # $1 = old|new : does the disk hold that version everywhere?
   r=0; while read n lba o w; do [ -n "$n" ] || continue; x=$o; [ $1 = new ] && x=$w; [ "$(sha $lba)" = "$x" ] || { echo "  $n differs from $1"; r=1; }; done < $W/plan.txt; return $r; }
+state() {
+  same new > /dev/null && { echo new; return; }; same old > /dev/null && { echo old; return; }
+  while read n lba o w; do [ -n "$n" ] || continue; x=$(sha $lba); [ "$x" = "$o" ] || [ "$x" = "$w" ] || { echo other; return; }; done < $W/plan.txt; echo mixed; }
 put() { # $1 = suffix
   while read n lba o w; do [ -n "$n" ] || continue; dd if=$W/$n$1 of=$D bs=4096 seek=$lba count=1 conv=notrunc,fsync 2>/dev/null || echo "  write error $n"; done < $W/plan.txt; sync; echo 3 > /proc/sys/vm/drop_caches; }
 
@@ -18,7 +24,8 @@ done < $W/plan.txt
 read elba ecount esum < $W/esp.txt; [ -n "$esum" ] && [ "$(fsha $W/esp.bin)" = "$esum" ] || { echo "STOP: file esp damaged"; exit 1; }
 
 case "$1" in
-  verify) same new && echo "OK: new table is on the disk"; exit $?;;
+  look) echo "TABLE: $(state)"; exit 0;;
+  settle) [ "$(state)" = mixed ] || { echo "STOP: nothing to put right"; exit 1; }; put .old.bin; same old && echo "RESTORED: old table is on the disk"; exit $?;;
   restore) same new || { echo "STOP: the disk does not hold the new table"; exit 1; }; put .old.bin; same old && echo "RESTORED: old table is on the disk"; exit $?;;
   check|write) same old || { echo "STOP: the phone's table is not the one of the backup"; exit 1; }; echo "OK: live table = backup";;
   *) exit 2;;
