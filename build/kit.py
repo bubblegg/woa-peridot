@@ -189,7 +189,7 @@ def main():
                 if cat_names(os.path.join(kit.drv, n)) != {PKG[n].get('cat', n + '.cat').lower()}: raise SystemExit(f'{n}: packages.json has the wrong catalog name')
         files = {os.path.relpath(os.path.join(d, f), out): hashlib.sha256(rd(os.path.join(d, f))).hexdigest() for d, _, fs in os.walk(out) for f in fs}; json.dump(files, open(st + r'\checksums.json', 'w'), indent=0)
     if os.path.isdir(final): os.rmdir(final)
-    os.rename(out, final); say(f'kit ready: {final}, {len(names)} driver packages'); print('It holds your phone\'s own keys and addresses: never publish it or give it away.')
+    T.rename(out, final); say(f'kit ready: {final}, {len(names)} driver packages'); print('It holds your phone\'s own keys and addresses: never publish it or give it away.')
 
 
 if __name__ == '__main__':

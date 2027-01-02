@@ -77,7 +77,8 @@ try {
     $mine = (Get-FileHash "$side\package.zip").Hash.Substring(0, 12); $name = "F6_update_$($mine.Substring(0, 4))"; $load.GetFolder.NewFolder($name); for ($i = 0; $i -lt 20; $i++) { $to = Get-Inside (Get-Phone) 'My files', 'Downloads', $name; if ($to) { break }; Start-Sleep -Milliseconds 500 }; if (-not $to) { 'STOP: the folder could not be made on the phone.'; exit 1 }
     "sending $([math]::Max(1, [math]::Round((Get-Item "$side\package.zip").Length / 1MB))) MB ..."; $to = $to.GetFolder
     # the phone asks as soon as UPDATE.cmd is there, so that one comes last. Whether the large file is complete, the phone finds out by its checksum
-    foreach ($n in 'package.zip', 'checksum.txt', 'install.ps1', 'UPDATE.cmd') { $to.CopyHere("$side\$n", $quiet); for ($i = 0; $i -lt 240; $i++) { Start-Sleep -Milliseconds 500; if (@($to.Items()) | Where-Object { Test-Name $_.Name $n }) { break } } }
+    foreach ($n in 'package.zip', 'checksum.txt', 'install.ps1', 'UPDATE.cmd') { $lost = 'STOP: the phone went away while the update was being sent. Nothing was installed. Connect it again and try once more.'; try { $to.CopyHere("$side\$n", $quiet) } catch { if (-not (Get-Phone)) { $lost; exit 1 }; throw }
+        for ($i = 0; $i -lt 240; $i++) { Start-Sleep -Milliseconds 500; if (-not (Get-Phone)) { $lost; exit 1 }; $there = try { @($to.Items()) | Where-Object { Test-Name $_.Name $n } } catch { $null }; if ($there) { break } } }
     'sent'; Write-Host ('NOW: On the phone tap "Install now", then "Yes". No question there? Open Downloads, ' + $name + ' and start UPDATE there. The phone restarts once: then unlock it and tap "Show files" again. The result comes about two minutes later.')
     $until = (Get-Date).AddMinutes($Minutes); $gone = $false; $said = ''
     while ((Get-Date) -lt $until) {

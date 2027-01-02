@@ -48,11 +48,16 @@ try {
 } finally { if ($loaded) { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); reg.exe unload HKU\F6Default | Out-Null } }
 
 # 4. The sensor hub asks for its settings under Android's paths, driver f6rpc hands them out from this folder. Calibration (mnt) is this phone's own and is never replaced.
+#    A folder gets its name only when it is copied completely; settings that are missing in one that is there already are added.
 #    The settings get Android's date (1 January 2009, UTC): the hub compares it with its own notes and would otherwise read everything in anew
 $root = "$env:ProgramData\f6sns"; $sets = 'odm', 'vendor', 'sys'
 if (-not $Check -and (Test-Path $Sensors)) {
     New-Item -ItemType Directory -Force $root | Out-Null
-    foreach ($d in Get-ChildItem $Sensors -Directory | Where-Object Name -in ($sets + 'mnt')) { if (-not (Test-Path "$root\$($d.Name)")) { Copy-Item $d.FullName $root -Recurse } }
+    foreach ($d in Get-ChildItem $Sensors -Directory | Where-Object Name -in ($sets + 'mnt')) {
+        $to = "$root\$($d.Name)"; $n = "$to.new"; if (Test-Path $n) { Remove-Item -LiteralPath $n -Recurse -Force }
+        if (-not (Test-Path $to)) { Copy-Item $d.FullName $n -Recurse; Rename-Item -LiteralPath $n $d.Name; continue }
+        if ($d.Name -in $sets) { foreach ($f in Get-ChildItem $d.FullName -Recurse -File) { $g = $to + $f.FullName.Substring($d.FullName.Length); if (-not (Test-Path -LiteralPath $g)) { New-Item -ItemType Directory -Force (Split-Path $g) | Out-Null; Copy-Item -LiteralPath $f.FullName $g } } }
+    }
     $when = [DateTime]::new(2009, 1, 1, 0, 0, 0, [DateTimeKind]::Utc); foreach ($s in $sets) { if (Test-Path "$root\$s") { Get-ChildItem "$root\$s" -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $when } } }
     icacls.exe $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /q | Out-Null   # only the system and administrators: the driver writes here
 }

@@ -7,9 +7,9 @@ r"""Fetches everything the kit is built from, checks each file by SHA-256 and un
 Nothing of this belongs to the repository: compilers and libraries come from Microsoft and LLVM, the driver packages are Qualcomm's.
 Each one has its own licence. The graphics driver comes from Dell; its installer is never started, only unpacked.
 """
-import argparse, hashlib, json, os, re, shutil, stat, struct, subprocess, sys, tempfile, threading, time, urllib.request, zipfile, zlib
+import argparse, hashlib, http.client, json, os, re, shutil, ssl, stat, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, zipfile, zlib
 
-HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE); WORK = os.path.join(REPO, 'work'); DL = os.path.join(WORK, 'dl')
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); from toolchain import rename; REPO = os.path.dirname(HERE); WORK = os.path.join(REPO, 'work'); DL = os.path.join(WORK, 'dl')
 L = json.load(open(os.path.join(HERE, 'inputs.json'), encoding='utf-8'))
 SYS = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')
 dest = lambda e: os.path.join(WORK, *e['to'].split('/'))
@@ -47,7 +47,7 @@ def unpack(e, f):
     elif k == 'msi':      # only unpacked ("administrative" copy), nothing is installed. As one text, because msiexec wants the quotes inside TARGETDIR="..."
         r = subprocess.run(f'"{SYS}\\msiexec.exe" /a "{f}" /qn TARGETDIR="{new}.x"')
         if r.returncode: raise SystemExit(f'unpacking {e["name"]} failed ({r.returncode})')
-        os.rmdir(new); os.rename(os.path.join(new + '.x', e['pick'][0]), new); shutil.rmtree(new + '.x')
+        os.rmdir(new); rename(os.path.join(new + '.x', e['pick'][0]), new); shutil.rmtree(new + '.x')
     elif k == 'dell':
         with tempfile.TemporaryDirectory(dir=WORK) as t:
             seven_zip_inside(f, t + r'\p.7z'); os.makedirs(t + r'\x'); run(SYS + r'\tar.exe', '-xf', t + r'\p.7z', '-C', t + r'\x')
@@ -55,17 +55,41 @@ def unpack(e, f):
                 for n in [n for n in ds if n in e['pick']]: shutil.copytree(os.path.join(d, n), os.path.join(new, n), dirs_exist_ok=True)
         if set(os.listdir(new)) != set(e['pick']): raise SystemExit('graphics package: folders not found')
     if os.path.isdir(to): shutil.rmtree(to)
-    os.rename(new, to); open(mark(e), 'w').write(e['sha256'])
+    rename(new, to); open(mark(e), 'w').write(e['sha256'])
 
 
 def download(e, f):
-    part = f + '.part'; q = urllib.request.Request(e['url'], headers={'User-Agent': 'Mozilla/5.0'}); n = last = 0
-    with urllib.request.urlopen(q, timeout=60) as r, open(part, 'wb') as o:
-        while b := r.read(1 << 20):
-            o.write(b); n += len(b); k = n * 5 // e['size'] * 20
-            if k > last: last = k; print(f'  {e["name"]}: {k} % of {e["size"] >> 20} MB', flush=True)
-    s = sha(part)
-    if s != e['sha256']: os.remove(part); raise SystemExit(f'{e["name"]}: this is not the expected file (SHA-256 {s}); nothing was kept')
+    """also goes on with a file that was broken off, in this run or an earlier one (window closed, PC switched off, no connection)"""
+    part = f + '.part'; size = e['size']; have = lambda: os.path.getsize(part) if os.path.exists(part) else 0
+    if have() > size: os.remove(part)
+    old = have() > 0; tries = 0; last = have() * 5 // size * 20
+    if old: print(f'  {e["name"]}: going on at {have() >> 20} MB', flush=True)
+    while True:
+        while (n := have()) < size:
+            q = urllib.request.Request(e['url'], headers={'User-Agent': 'Mozilla/5.0', **({'Range': f'bytes={n}-'} if n else {})}); why = 'the connection ended too early'
+            try:
+                with urllib.request.urlopen(q, timeout=60) as r:
+                    go = n > 0 and r.status == 206 and (r.headers.get('Content-Range') or '').startswith(f'bytes {n}-')      # otherwise the server sends the whole file again
+                    with open(part, 'ab' if go else 'wb') as o:
+                        m = n if go else 0
+                        while b := r.read(1 << 20):
+                            o.write(b); m += len(b); k = m * 5 // size * 20
+                            if m > size: break
+                            if k > last: last = k; print(f'  {e["name"]}: {k} % of {size >> 20} MB', flush=True)
+            except urllib.error.HTTPError as x:      # the server answered, and said no: asking again at once changes nothing, except when it is only busy
+                if x.code == 416: os.remove(part); why = str(x)
+                elif x.code not in (408, 429, 500, 502, 503, 504): raise
+                else: why = str(x)
+            except (ConnectionError, TimeoutError, ssl.SSLError, urllib.error.URLError, http.client.HTTPException) as x: why = str(x) or type(x).__name__
+            if have() >= size: break
+            tries = 1 if have() > n + (1 << 20) else tries + 1      # as long as it gets ahead, it goes on
+            if tries > 5: raise OSError(f'the connection broke off ({why}). Start this step again, it goes on where it stopped')
+            print(f'  {e["name"]}: the connection broke off at {have() >> 20} MB, trying again ({why[:160]})', flush=True); time.sleep(3 * tries)
+        s = sha(part)
+        if s == e['sha256']: break
+        os.remove(part)
+        if not old: raise SystemExit(f'{e["name"]}: this is not the expected file (SHA-256 {s}); nothing was kept')
+        old = False; last = 0; print(f'  {e["name"]}: what was there from before does not fit, downloading it from the start', flush=True)
     os.replace(part, f)
 
 
@@ -137,17 +161,19 @@ def main():
         f = os.path.join(DL, e['file'])
         for c in [] if os.path.exists(f) else have.get(e['file'].lower(), []):
             if os.path.getsize(c) == e['size'] and sha(c) == e['sha256']: shutil.copyfile(c, f); print('  found:', e['name']); break
-    net = [e for e in todo if 'file' not in e or not os.path.exists(os.path.join(DL, e['file']))]
+    for e in todo:                       # a file that is damaged is fetched again. It is only replaced when the new one is right
+        f = os.path.join(DL, e.get('file', '?')); e['bad'] = os.path.exists(f) and sha(f) != e['sha256']
+        if e['bad']: print(f'  {e["name"]}: {e["file"]} is damaged or another version, it is fetched again')
+    net = [e for e in todo if 'file' not in e or e['bad'] or not os.path.exists(os.path.join(DL, e['file']))]
     if net and not a.yes and input(f'Download {len(net)} item(s), {sum(e["size"] for e in net) / 1e9:.1f} GB, from the addresses above? By going on you accept their licences. [y/N] ').strip().lower() != 'y': sys.exit('Nothing downloaded.')
     for e in todo:
         if e['kind'] == 'git': print('  fetching', e['name'] + ', the largest part, 5 to 30 minutes', flush=True); clone(e); print('  ready:', e['name'], flush=True); continue
         f = os.path.join(DL, e['file'])
-        if not os.path.exists(f):
+        if e['bad'] or not os.path.exists(f):
             try: download(e, f)
             except OSError as x:
                 if 'page' in e: sys.exit(f'{e["name"]}: {x}\nThe address may have changed. Open {e["page"]}\n  download {e["file"]}\n  into {DL}\n  and start this step again. Do not run the file.')
                 sys.exit(f'{e["name"]}: {x}')
-        elif sha(f) != e['sha256']: sys.exit(f'{f} is damaged or another version. Delete it and start again.')
         print('  unpacking', e['name'], flush=True); unpack(e, f); print('  ready:', e['name'], flush=True)
     print('Everything is there.')
 

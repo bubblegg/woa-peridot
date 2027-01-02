@@ -4,7 +4,7 @@ Everything is found below <repo>\work, where build\get.py puts it. Overrides (en
   WOA_MSVC   ...\VC\Tools\MSVC\<version>   (default: newest one with the ARM64 compiler, found through vswhere)
   WOA_SDK    folder with the unpacked NuGet packages        WOA_LLVM   folder with bin\clang-cl.exe
 """
-import glob, os, subprocess, sys
+import glob, os, subprocess, sys, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(REPO, 'work')
@@ -62,6 +62,15 @@ def check():
     if not all(os.path.exists(p) for p in SYS_INC[:5] + [ARM64RT, KMLIB, KMDFLIB, TRACEWPP, SIGNTOOL, INF2CAT]): miss.append('Windows SDK and WDK packages (build\\get.py)')
     if not os.path.exists(LLVM + r'\bin\clang-cl.exe'): miss.append('LLVM (build\\get.py)')
     return miss
+
+
+def rename(a, b):
+    """a folder or file that was written a moment ago can still be held by a virus scanner: wait for it, up to a minute"""
+    for i in range(120):
+        try: return os.rename(a, b)
+        except PermissionError:
+            if i == 119: raise
+            time.sleep(0.5)
 
 
 def run(cmd, quiet=None):
