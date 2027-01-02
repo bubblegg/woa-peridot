@@ -13,7 +13,7 @@ import toolchain as T
 
 SRC = os.path.join(T.REPO, 'drivers'); OBJ = os.path.join(T.WORK, 'out', 'obj')
 # driver -> extra import libraries (relative to the WDK's km\ARM64 library folder)
-SMALL = {'f6btn': [], 'f6ipcc': ['wdmsec.lib'], 'f6load': ['wdmsec.lib'], 'f6pmgl': [r'ucm\1.0\UcmCxStub.lib', 'battc.lib', 'cng.lib'], 'f6rpc': [],
+SMALL = {'f6btn': [], 'f6ipcc': ['wdmsec.lib'], 'f6load': ['wdmsec.lib'], 'f6pmgl': [r'ucm\1.0\UcmCxStub.lib', 'battc.lib', 'cng.lib', 'wmilib.lib'], 'f6rpc': [],
          'f6sector': ['fltMgr.lib'], 'f6sns': ['vhfkm.lib'], 'f6touch': [], 'f6tsens': [], 'f6vid': ['wdmsec.lib']}
 FILTERS = ('f6sector',)      # file system filters: no KMDF
 ALL = list(SMALL) + ['f6snd', 'f6pep']

@@ -2,6 +2,9 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.18
+- **Battery for older programs.** Programs that ask for the battery the older way (WMI: `root\wmi`, classes such as `BatteryStatus`) get an answer. Windows' own display and newer programs had it already. Driver `f6pmgl` 1.1.0.9.
+
 ## 2027.1.17
 - **Gyroscope and compass.** Windows now has the phone's gyroscope, magnetometer, compass, orientation and tilt, next to the motion sensor that turns the screen. Apps and web pages can use them.
   The values come from the phone's own sensor hub, as in Android. Right after a start the compass says itself that it is not exact yet: move the phone around a little.

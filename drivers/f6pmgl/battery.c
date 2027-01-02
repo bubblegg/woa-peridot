@@ -3,6 +3,8 @@
  * ADSP firmware. Windows counts in mWh, the firmware in uAh: converted with the cell's nominal voltage. */
 #include "f6pmgl.h"
 #include <batclass.h>
+#include <wmistr.h>
+#include <wmilib.h>
 
 #define TAG 1u
 #define NOMINAL_MV 3880u /* 5000 mAh, 19.4 Wh on the cell */
@@ -15,6 +17,9 @@ static BCLASS_QUERY_STATUS_CALLBACK query_status;
 static BCLASS_SET_STATUS_NOTIFY_CALLBACK set_notify;
 static BCLASS_DISABLE_STATUS_NOTIFY_CALLBACK disable_notify;
 static EVT_WDFDEVICE_WDM_IRP_PREPROCESS preprocess_ioctl;
+static EVT_WDFDEVICE_WDM_IRP_PREPROCESS preprocess_wmi;
+static WMI_QUERY_REGINFO_CALLBACK wmi_reginfo;
+static WMI_QUERY_DATABLOCK_CALLBACK wmi_datablock;
 
 static __forceinline ULONG mwh(ULONG uah) { return (ULONG)((ULONGLONG)uah * NOMINAL_MV / 1000000u); }
 
@@ -150,6 +155,54 @@ VOID battery_new_values(dev_ctx_t* c, const ULONG* b, const ULONG* u)
     WdfWaitLockRelease(c->batt_lock);
 }
 
+/* WMI, the older way programs ask for a battery (root\wmi BatteryStatus and others). All the data comes from Windows' battery class, we only pass
+ * the questions on, as in Microsoft's sample "simbatt". */
+static WMILIB_CONTEXT wmi = {0, NULL, wmi_reginfo, wmi_datablock, NULL, NULL, NULL, NULL};
+
+_Use_decl_annotations_
+static NTSTATUS wmi_reginfo(PDEVICE_OBJECT fdo, PULONG flags, PUNICODE_STRING instance, PUNICODE_STRING* path, PUNICODE_STRING mof, PDEVICE_OBJECT* pdo)
+{
+    static UNICODE_STRING service;
+    UNREFERENCED_PARAMETER(instance);
+    UNREFERENCED_PARAMETER(mof);
+    RtlInitUnicodeString(&service, WdfDriverGetRegistryPath(WdfGetDriver()));
+    *flags = WMIREG_FLAG_INSTANCE_PDO;
+    *path = &service;
+    *pdo = WdfDeviceWdmGetPhysicalDevice(WdfWdmDeviceGetWdfDeviceHandle(fdo));
+    return STATUS_SUCCESS;
+}
+
+/* Called from BatteryClassSystemControl in preprocess_wmi, which holds batt_lock: the handle is valid, and the lock must not be taken again. */
+_Use_decl_annotations_
+static NTSTATUS wmi_datablock(PDEVICE_OBJECT fdo, PIRP irp, ULONG guid, ULONG instance, ULONG count, PULONG lengths, ULONG room, PUCHAR buf)
+{
+    dev_ctx_t* c = get_ctx(WdfWdmDeviceGetWdfDeviceHandle(fdo));
+    NTSTATUS st;
+    UNREFERENCED_PARAMETER(instance);
+    UNREFERENCED_PARAMETER(count);
+    if (!lengths) return WmiCompleteRequest(fdo, irp, STATUS_BUFFER_TOO_SMALL, 2048, IO_NO_INCREMENT); /* enough for the largest block, four texts */
+    st = BatteryClassQueryWmiDataBlock(c->batt_class, fdo, irp, guid, lengths, room, buf);
+    return st == STATUS_WMI_GUID_NOT_FOUND ? WmiCompleteRequest(fdo, irp, st, 0, IO_NO_INCREMENT) : st;
+}
+
+_Use_decl_annotations_
+static NTSTATUS preprocess_wmi(WDFDEVICE dev, PIRP irp)
+{
+    dev_ctx_t* c = get_ctx(dev);
+    SYSCTL_IRP_DISPOSITION next = IrpForward;
+    NTSTATUS st = STATUS_NOT_SUPPORTED;
+    WdfWaitLockAcquire(c->batt_lock, NULL);
+    if (c->batt_class) st = BatteryClassSystemControl(c->batt_class, &wmi, WdfDeviceWdmGetDeviceObject(dev), irp, &next);
+    WdfWaitLockRelease(c->batt_lock);
+    if (next == IrpProcessed) return st;
+    if (next == IrpNotCompleted) {
+        IoCompleteRequest(irp, IO_NO_INCREMENT);
+        return st;
+    }
+    IoSkipCurrentIrpStackLocation(irp);
+    return WdfDeviceWdmDispatchPreprocessedIrp(dev, irp);
+}
+
 _Use_decl_annotations_
 NTSTATUS battery_start(WDFDEVICE dev)
 {
@@ -172,8 +225,13 @@ NTSTATUS battery_start(WDFDEVICE dev)
     st = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&m, &c->batt_class);
     if (!NT_SUCCESS(st)) c->batt_class = NULL;
     WdfWaitLockRelease(c->batt_lock);
-    if (!NT_SUCCESS(st)) say("battery class: %08X", st);
-    return STATUS_SUCCESS; /* the USB port must work without it */
+    if (!NT_SUCCESS(st)) {
+        say("battery class: %08X", st);
+        return STATUS_SUCCESS; /* the USB port must work without it */
+    }
+    st = IoWMIRegistrationControl(WdfDeviceWdmGetDeviceObject(dev), WMIREG_ACTION_REGISTER);
+    if (!NT_SUCCESS(st)) say("battery WMI: %08X", st);
+    return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
@@ -181,6 +239,7 @@ VOID battery_stop(WDFDEVICE dev)
 {
     dev_ctx_t* c = get_ctx(dev);
     PVOID h;
+    if (c->batt_class) (VOID)IoWMIRegistrationControl(WdfDeviceWdmGetDeviceObject(dev), WMIREG_ACTION_DEREGISTER);
     WdfWaitLockAcquire(c->batt_lock, NULL);
     h = c->batt_class;
     c->batt_class = NULL;
@@ -209,5 +268,6 @@ static NTSTATUS preprocess_ioctl(WDFDEVICE dev, PIRP irp)
 
 NTSTATUS battery_init(PWDFDEVICE_INIT init)
 {
-    return WdfDeviceInitAssignWdmIrpPreprocessCallback(init, preprocess_ioctl, IRP_MJ_DEVICE_CONTROL, NULL, 0);
+    NTSTATUS st = WdfDeviceInitAssignWdmIrpPreprocessCallback(init, preprocess_ioctl, IRP_MJ_DEVICE_CONTROL, NULL, 0);
+    return NT_SUCCESS(st) ? WdfDeviceInitAssignWdmIrpPreprocessCallback(init, preprocess_wmi, IRP_MJ_SYSTEM_CONTROL, NULL, 0) : st;
 }
