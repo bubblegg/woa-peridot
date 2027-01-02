@@ -89,7 +89,7 @@ function Show-Progress([string]$from) {
 function Set-SetupCommand([bool]$on) { $k = 'HKLM:\SYSTEM\Setup'; Set-ItemProperty $k CmdLine $(if ($on) { "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $home1\new\setup\update.ps1 -Install -Repair" } else { '' }); Set-ItemProperty $k SetupType $(if ($on) { 2 } else { 0 }) -Type DWord; Write-VolumeCache $env:SystemDrive[0] }
 # this script must not end before the restart, otherwise Windows goes on to the sign-in
 function Restart-Phone { Write-VolumeCache $env:SystemDrive[0]; shutdown.exe /r /f /t 3; Start-Sleep 60; Restart-Computer -Force; Start-Sleep 60 }
-$note = "$home1\repair.txt"; $second = $false
+$note = "$home1\repair.txt"; $second = $false; $broken = $false
 function Enable-Service([string[]]$names) { foreach ($l in [IO.File]::ReadAllLines($note)) { if ($l -match '^(\S+) ([0-3])$' -and $Matches[1] -in $names) { $k = "HKLM:\SYSTEM\CurrentControlSet\Services\$($Matches[1])"; if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).Start -eq 4) { Set-ItemProperty $k Start ([int]$Matches[2]) -Type DWord } } } }
 function Get-DeviceInf([string]$id) { $k = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$id" -ErrorAction SilentlyContinue).Driver; if ($k) { "$((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$k" -ErrorAction SilentlyContinue).InfPath)".ToLower() } }
 # every device this Windows has ever seen, also those that are not there now, in the form that Win32_PnPEntity gives
@@ -174,7 +174,7 @@ try {
         elseif (-not $old -and -not $Repair) { Say 'start image: not known which one the phone has, it stays. Write the new one with the installer (docs\INSTALL.md, Updates)' }
         else {
             $r = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$s\update_boot.ps1" -Image "$new\boot.img" -Sha256 $sum $(if ($Repair) { '-Repair' } else { '-Was', $old })); $e = $LASTEXITCODE; foreach ($l in $r) { Say "  start image: $l" }
-            if ($e -eq 0) { Set-Mark Boot $list.boot.version DWord; Set-Mark BootSum $sum } elseif ($e -ne 3) { throw 'the start image was not written' }
+            if ($e -eq 0) { Set-Mark Boot $list.boot.version DWord; Set-Mark BootSum $sum } elseif ($e -eq 4) { $broken = $true; throw 'the start image in the phone is damaged. Do not restart the phone' } elseif ($e -ne 3) { throw 'the start image was not written' }
         }
     } elseif ($old) { Set-Mark BootSum $old }
 
@@ -189,6 +189,10 @@ try {
     Set-Mark Project "$($list.project)"; Set-Mark Update 'restarting'; Say "$n driver(s) new, settings and file transfer up to date. Restarting"; Remove-Item -LiteralPath "$new\drivers" -Recurse -Force -ErrorAction SilentlyContinue
     if ($Repair -or $FromPC) { Restart-Phone; exit 0 }; Write-VolumeCache $env:SystemDrive[0]; shutdown.exe /r /t 10 /c 'Poco F6 update: the phone restarts once'; exit 0
 } catch { Say "STOPPED: $($_.Exception.Message)"; Set-Mark Update "stopped: $($_.Exception.Message)"
+    if ($broken) {      # a restart now would end in fastboot. Windows still runs from memory, so go on trying to write it, as long as it takes
+        Write-Host "`n  The phone's storage did not take the start image. Please leave the phone on and on its charger, it keeps trying.`n  If it has to be restarted all the same, it stops in fastboot: then use 'Repair the phone' on the PC." -ForegroundColor Red
+        while ($broken) { Start-Sleep 30; $r = @(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$s\update_boot.ps1" -Image "$new\boot.img" -Sha256 $sum -Repair); if (-not $LASTEXITCODE) { $broken = $false; Set-Mark Boot $list.boot.version DWord; Set-Mark BootSum $sum; Say 'the start image is in its place now' } }
+    }
     if ($Repair) { Set-SetupCommand $false; Write-Host "`n  The repair stopped. Please take a photo of this. Windows starts in two minutes, without the drivers.`n  Start the repair again from the PC afterwards." -ForegroundColor Red; Start-Sleep 120 }
     if ($FromPC) { Write-Host "`n  The update stopped. Please take a photo of this. The phone restarts normally in one minute." -ForegroundColor Red; Start-Sleep 60; Restart-Phone }
     exit 1 }
