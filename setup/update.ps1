@@ -11,7 +11,7 @@
 # and most others only work together with each other's right version. Nothing is ever replaced by something older.
 param([switch]$Install, [switch]$After, [switch]$Look, [switch]$Repair, [switch]$FromPC)
 $ErrorActionPreference = 'Stop'; $home1 = "$env:SystemDrive\f6woa"; $log = "$home1\update.log"; $key = 'HKLM:\SOFTWARE\F6WoA'; $task = 'F6WoAUpdate'; $window = 'F6WoAUpdateWindow'
-function Say([string]$s) { Write-Host "  $s"; if (Test-Path $home1) { "$(Get-Date -Format 's') $s" | Out-File $log -Append -Encoding utf8 } }
+function Say([string]$s) { Write-Host "  $s"; if (Test-Path $home1) { foreach ($i in 1..10) { try { "$(Get-Date -Format 's') $s" | Out-File $log -Append -Encoding utf8 -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 } } } }      # the window that shows the progress reads it at the same time: never stop because of that
 function Set-Mark([string]$n, $v, [string]$type = 'String') { if (-not $Look) { if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }; Set-ItemProperty $key $n $v -Type $type } }
 function Read-Inf([string]$f) { $t = [IO.File]::ReadAllText($f); if ($t.IndexOf([char]0) -ge 0) { $t = [IO.File]::ReadAllText($f, [Text.Encoding]::Unicode) }; $t }
 function Get-InfVersion([string]$t) { [regex]::Match($t, '(?im)^\s*DriverVer\s*=\s*[\d/]+\s*,\s*([\d.]+)').Groups[1].Value }

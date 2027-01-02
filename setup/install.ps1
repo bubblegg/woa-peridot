@@ -12,7 +12,7 @@
 param([string]$Iso, [string]$Edition = 'Windows 11 Pro', [string]$Fastboot = 'fastboot.exe', [ValidatePattern('^[A-Za-z]:$')][string]$Windows, [ValidatePattern('^[A-Za-z]:$')][string]$Esp, [switch]$OnlyKit, [switch]$Repair, [switch]$Update, [string]$Adb, [string]$Backup, [switch]$Yes, [int]$WaitMinutes = 20)
 $ErrorActionPreference = 'Stop'; $kit = Split-Path $PSScriptRoot; $log = Join-Path $kit 'install.log'; $inside = $Repair -or $Update; $stays = $OnlyKit -or $inside; $own = $false
 . "$PSScriptRoot\slot.ps1"
-function Say([string]$s) { "$(Get-Date -Format HH:mm:ss) $s" | Tee-Object -FilePath $log -Append }
+function Say([string]$s) { $l = "$(Get-Date -Format HH:mm:ss) $s"; $l; foreach ($i in 1..10) { try { $l | Out-File $log -Append -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 } } }      # somebody else may have the log open (a virus scanner): never stop because of that
 function Invoke-Fastboot([string]$a) { (cmd.exe /c "`"$Fastboot`" $a 2>&1") -join "`n" }
 # The phone's storage: on USB, 4096-byte sectors, many partitions, exactly one start partition of 1 GB or 300 MB (made by partition.ps1), and as the last one the Windows partition
 function Find-Phone {
