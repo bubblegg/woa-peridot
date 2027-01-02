@@ -57,16 +57,17 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
     struct Info { LONGLONG time, duration; P<IMFAttributes> more; };
     std::atomic<long> refs{ 1 };
     const bool hevc;
+    std::mutex ending;                  // only one may wait for the worker's end
     std::mutex m;                       // all below, up to "only the worker"
     P<IMFMediaEventQueue> queue; P<IMFAttributes> attributes, in_attr, out_attr; P<IMFMediaType> out_type, in_type;
     Settings set;
     std::deque<In> in; std::deque<P<IMFSample>> out; std::vector<P<ID3D11Texture2D>> free_staging; P<ID3D11Device> staging_dev;
     uint32_t w = 0, h = 0, fps_n = 30, fps_d = 1, wants = 0, epoch = 0;
-    size_t inside = 0;                  // pictures the unit has
+    size_t inside = 0;                  // pictures the worker and the unit have
     bool started = false, draining = false, shut = false, renew = false, broken = false, key_next = false, break_next = false; uint32_t rate_next = 0, qp_next = 0;
     HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr); std::thread worker;
     // only the worker
-    Venc enc; bool open = false, ended = false; uint32_t my_epoch = 0, my_b = 0; uint64_t last_time = 0; LONGLONG base = 0; std::map<uint64_t, Info> infos; bool header = false;
+    Venc enc; bool open = false, ended = false; uint32_t my_epoch = 0, my_b = 0, my_w = 0, my_h = 0; LONG my_stride = 0; uint64_t last_time = 0; LONGLONG base = 0; std::map<uint64_t, Info> infos; bool header = false;
 
     HRESULT locked() { return u32(attributes, MF_TRANSFORM_ASYNC_UNLOCK, 0) ? S_OK : MF_E_TRANSFORM_ASYNC_LOCKED; }
     void event(MediaEventType t, HRESULT st = S_OK) { P<IMFMediaEvent> e; if (SUCCEEDED(MFCreateMediaEvent(t, GUID{}, st, nullptr, e.out()))) { if (t == METransformNeedInput) e->SetUINT32(MF_EVENT_MFT_INPUT_STREAM_ID, 0); queue->QueueEvent(e); } }
@@ -86,7 +87,9 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
         s.qp = set.qp; s.gop = set.gop; s.b = set.latency || s.profile == 1 || p == eAVEncH264VProfile_ConstrainedHigh && !hevc ? 0 : set.b; s.cavlc = !set.cabac; s.color = color_of(out_type, in_type); return s;
     }
     static void rows(uint8_t *to, uint32_t tp, const uint8_t *from, LONG fp, uint32_t n, uint32_t count) { for (; count; count--, to += tp, from += fp) memcpy(to, from, n); }
+    // with the size the unit was opened with: the program may choose another one in the meantime
     HRESULT fill(const VePicture &p, const In &x) {
+        const uint32_t w = my_w, h = my_h;
         if (x.staging) {
             P<ID3D11Device> d; x.staging->GetDevice(d.out()); P<ID3D11DeviceContext> c; d->GetImmediateContext(c.out()); D3D11_MAPPED_SUBRESOURCE r; HRESULT hr = c->Map(x.staging, 0, D3D11_MAP_READ, 0, &r); if (FAILED(hr)) return hr;
             D3D11_TEXTURE2D_DESC t; x.staging->GetDesc(&t); rows(p.y, p.pitch, (uint8_t *)r.pData, r.RowPitch, w, h); rows(p.uv, p.pitch, (uint8_t *)r.pData + (size_t)r.RowPitch * t.Height, r.RowPitch, w, h / 2); c->Unmap(x.staging, 0); return S_OK;
@@ -95,7 +98,7 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
         if (SUCCEEDED(b->QueryInterface(IID_PPV_ARGS(two.out()))) && SUCCEEDED(two->Lock2DSize(MF2DBuffer_LockFlags_Read, &q, &pitch, &start, &len))) {
             const uint32_t all = pitch > 0 ? len / pitch * 2 / 3 : 0; if (all < h || pitch < (LONG)w) hr = E_INVALIDARG; else { rows(p.y, p.pitch, q, pitch, w, h); rows(p.uv, p.pitch, q + (size_t)pitch * all, pitch, w, h / 2); } two->Unlock2D(); return hr;
         }
-        const LONG st = (LONG)u32(in_type, MF_MT_DEFAULT_STRIDE, w); if (FAILED(hr = b->Lock(&q, nullptr, &len))) return hr;
+        const LONG st = my_stride; if (FAILED(hr = b->Lock(&q, nullptr, &len))) return hr;
         if (st < (LONG)w || len < (uint64_t)st * h * 3 / 2) hr = MF_E_BUFFERTOOSMALL; else { rows(p.y, p.pitch, q, st, w, h); rows(p.uv, p.pitch, q + (size_t)st * h, st, w, h / 2); } b->Unlock(); return hr;
     }
     // parameter sets at the start of the first key picture, for the files' header (MP4)
@@ -115,7 +118,7 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
         if (my_b) { LONGLONG t = f.time; if (!order.empty()) { t = order.front(); order.pop_front(); } s->SetUINT64(MFSampleExtension_DecodeTimestamp, (UINT64)min(t, f.time)); }
         else s->SetUINT64(MFSampleExtension_DecodeTimestamp, (UINT64)f.time);
         s->SetUINT32(MFSampleExtension_CleanPoint, p.key); s->SetUINT32(MFSampleExtension_VideoEncodePictureType, p.key ? eAVEncH264PictureType_IDR : p.b ? eAVEncH264PictureType_B : eAVEncH264PictureType_P);
-        std::lock_guard<std::mutex> l(m); inside = infos.size(); if (epoch != my_epoch || broken) return S_OK; if (break_next) { s->SetUINT32(MFSampleExtension_Discontinuity, TRUE); break_next = false; }
+        std::lock_guard<std::mutex> l(m); if (epoch != my_epoch) return S_OK; inside = infos.size(); if (broken) return S_OK; if (break_next) { s->SetUINT32(MFSampleExtension_Discontinuity, TRUE); break_next = false; }
         out.push_back(s); event(METransformHaveOutput); return S_OK;
     }
     std::deque<LONGLONG> order; // decoding times still to give out
@@ -128,7 +131,7 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
                 std::unique_lock<std::mutex> l(m); if (shut) break;
                 if (epoch != my_epoch || renew) { my_epoch = epoch; renew = false; inside = 0; l.unlock(); close(); continue; }
                 if (broken) { l.unlock(); close(); WaitForSingleObject(wake, INFINITE); continue; }
-                if (!in.empty() && !open) { s = setup(); rate_next = qp_next = 0; } else { rate = rate_next; qp = qp_next; rate_next = qp_next = 0; }
+                if (!in.empty() && !open) { s = setup(); my_w = w; my_h = h; my_stride = (LONG)u32(in_type, MF_MT_DEFAULT_STRIDE, w); rate_next = qp_next = 0; } else { rate = rate_next; qp = qp_next; rate_next = qp_next = 0; }
                 have = !in.empty(); end = draining && in.empty();
             }
             if (have && !open) { const VdStatus z = enc.open(s); say("encoder %ux%u %u/%u profile %u mode %u rate %u gop %u b %u: %d %s", s.w, s.h, s.fps_num, s.fps_den, s.profile, s.mode, s.bitrate, s.gop, s.b, z, enc.why); if (z != VD_OK) hr = MF_E_HW_MFT_FAILED_START_STREAMING; else { open = true; my_b = s.b; } }
@@ -136,14 +139,14 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
             if (SUCCEEDED(hr) && have) {
                 VePicture p; VdStatus r = enc.room(&p, 0); if (r == VD_ERROR) hr = MF_E_HW_MFT_FAILED_START_STREAMING; full = r != VD_OK;
                 if (r == VD_OK) {
-                    bool key; { std::lock_guard<std::mutex> l(m); if (epoch != my_epoch || in.empty()) { enc.leave(p); continue; } x = std::move(in.front()); in.pop_front(); key = x.key; ask(); }
+                    bool key; { std::lock_guard<std::mutex> l(m); if (epoch != my_epoch || renew || in.empty()) { enc.leave(p); continue; } x = std::move(in.front()); in.pop_front(); inside = infos.size() + 1; key = x.key; ask(); }
                     hr = fill(p, x);
                     if (FAILED(hr)) enc.leave(p); else {
                         if (infos.empty() && !last_time) { base = x.time; if (my_b) order.push_back(x.time - x.duration); }
                         uint64_t t = x.time > base ? (uint64_t)(x.time - base) : 0; if (last_time && t < last_time) t = last_time; last_time = t + 1; infos[t] = { x.time, x.duration, x.more }; if (my_b) order.push_back(x.time);
                         if (x.qp) enc.quality(x.qp); if (enc.put(p, t, key) != VD_OK) hr = MF_E_HW_MFT_FAILED_START_STREAMING;
                     }
-                    std::lock_guard<std::mutex> l(m); inside = infos.size(); more = !in.empty(); if (x.staging && free_staging.size() < 8) { P<ID3D11Device> d; x.staging->GetDevice(d.out()); if (d == staging_dev) free_staging.push_back(x.staging); }
+                    std::lock_guard<std::mutex> l(m); if (epoch == my_epoch) inside = infos.size(); more = !in.empty(); if (x.staging && epoch == my_epoch && !renew && free_staging.size() < 8) { P<ID3D11Device> d; x.staging->GetDevice(d.out()); if (d == staging_dev) free_staging.push_back(x.staging); }
                 }
             }
             if (SUCCEEDED(hr) && end && open && !ended) { ended = true; if (enc.end() != VD_OK) hr = MF_E_HW_MFT_FAILED_START_STREAMING; }
@@ -154,7 +157,7 @@ class Encoder final : public IMFTransform, public IMFMediaEventGenerator, public
                 else if (r == VD_END) { close(); std::lock_guard<std::mutex> l(m); inside = 0; if (epoch == my_epoch && draining) { draining = started = false; break_next = true; event(METransformDrainComplete); } }
                 else if (r == VD_ERROR) hr = MF_E_HW_MFT_FAILED_START_STREAMING;
             } else if (SUCCEEDED(hr) && !more) WaitForSingleObject(wake, INFINITE);
-            if (FAILED(hr)) { close(); std::lock_guard<std::mutex> l(m); inside = 0; fail(hr); }
+            if (FAILED(hr)) { close(); std::lock_guard<std::mutex> l(m); if (epoch == my_epoch) { inside = 0; fail(hr); } }
         }
         close(); if (com) CoUninitialize();
     }
@@ -178,7 +181,7 @@ public:
         attributes->SetUINT32(MF_TRANSFORM_ASYNC, TRUE); attributes->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE, TRUE); attributes->SetUINT32(MF_SA_D3D11_AWARE, TRUE); attributes->SetUINT32(MF_VIDEO_MAX_MB_PER_SEC, 2900000); /* measured: 4K 90 pictures a second */ attributes->SetString(MFT_ENUM_HARDWARE_URL_Attribute, hevc ? F6ENC_URL_HEVC : F6ENC_URL_H264); attributes->SetString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, F6ENC_VENDOR);
         attributes->SetString(MFT_FRIENDLY_NAME_Attribute, hevc ? F6ENC_NAME_HEVC : F6ENC_NAME_H264); try { worker = std::thread([this] { run(); }); } catch (...) { return E_OUTOFMEMORY; } return S_OK;
     }
-    void stop() { { std::lock_guard<std::mutex> l(m); if (!shut) { shut = true; if (queue) queue->Shutdown(); } in.clear(); out.clear(); } SetEvent(wake); if (worker.joinable()) worker.join(); }
+    void stop() { { std::lock_guard<std::mutex> l(m); if (!shut) { shut = true; if (queue) queue->Shutdown(); } in.clear(); out.clear(); } SetEvent(wake); std::lock_guard<std::mutex> e(ending); if (worker.joinable()) worker.join(); }
 
     STDMETHODIMP QueryInterface(REFIID i, void **o) override {
         if (!o) return E_POINTER; *o = i == __uuidof(IUnknown) || i == __uuidof(IMFTransform) ? (void *)(IMFTransform *)this : i == __uuidof(IMFMediaEventGenerator) ? (void *)(IMFMediaEventGenerator *)this : i == __uuidof(IMFShutdown) ? (void *)(IMFShutdown *)this : i == __uuidof(ICodecAPI) ? (void *)(ICodecAPI *)this : nullptr;
