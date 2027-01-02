@@ -2,6 +2,10 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.21
+- **The update no longer stops with "Inf2Cat failed: f6sns".** That happened with 2027.1.20 when the backup had another Android than the one this was made with: a file of the light sensor came out empty then. The phone itself was not changed by it. Just update again.
+- **The light sensor no longer needs anything from Android's program for it.** How strongly the sensor sees the picture around it was measured on a phone instead. Your phone's own factory calibration is still used. If a backup does not have it, the usual values of this model are taken, so automatic brightness works with every backup. Driver `f6sns` 1.0.0.17.
+
 ## 2027.1.20
 - **Light sensor and automatic brightness.** The sensor sits under the screen and also sees the screen's own light. A small helper (service `f6light`) looks at the picture right around the sensor, works out how much light the screen adds there and takes it away, as Android does. Nothing of the picture is kept or sent. It rests while the screen is off. Switch it on or off in Settings > System > Display > Brightness. Your phone's own factory calibration is taken from your backup. All three screen types are recognised by themselves. Driver `f6sns` 1.0.0.16.
 - **New versions come faster and in the same window.** "Get the new version" and "Update the phone" fetch only the files that really changed. The window only opens again when the installer itself changed. "Update the phone" gets the newest version first and then goes on by itself.

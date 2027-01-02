@@ -84,7 +84,7 @@ struct Screen {
         HDESK d = OpenInputDesktop(0, FALSE, GENERIC_READ | DESKTOP_READOBJECTS); if (!d) return;
         if (SetThreadDesktop(d)) { if (desk) CloseDesktop(desk); desk = d; } else CloseDesktop(d);
     }
-    bool grab(const LightSet& s)
+    bool grab()
     {
         DEVMODEW m = {}; m.dmSize = sizeof(m);
         if (!EnumDisplaySettingsExW(nullptr, ENUM_CURRENT_SETTINGS, &m, 0)) return false;
@@ -95,7 +95,7 @@ struct Screen {
             if (turn == 0) { p = u; pp = pw; q = v; qq = ph; } else if (turn == 1) { p = ph - v; pp = ph; q = u; qq = pw; } else if (turn == 2) { p = pw - u; pp = pw; q = ph - v; qq = ph; } else { p = v; pp = ph; q = pw - u; qq = pw; }
             a = (int)(p * w / pp); b = (int)(q * h / qq);
         };
-        int ax, ay, bx, by; place(s.x0, s.y0, ax, ay); place(s.x0 + AREA_W - 1, s.y0 + AREA_H - 1, bx, by);
+        int ax, ay, bx, by; place(AREA_X, AREA_Y, ax, ay); place(AREA_X + AREA_W - 1, AREA_Y + AREA_H - 1, bx, by);
         const int l = min(ax, bx), t = min(ay, by), cw = abs(ax - bx) + 1, ch = abs(ay - by) + 1; if (cw > SIDE || ch > SIDE) return false;
         if (!mem) {
             BITMAPINFO bi = {}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = SIDE; bi.bmiHeader.biHeight = -SIDE; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
@@ -104,7 +104,7 @@ struct Screen {
         }
         HDC scr = GetDC(nullptr); if (!scr) return false;
         const bool ok = BitBlt(mem, 0, 0, cw, ch, scr, l, t, SRCCOPY) && GdiFlush(); ReleaseDC(nullptr, scr); if (!ok) return false;
-        for (int y = 0; y < AREA_H; y++) for (int x = 0; x < AREA_W; x++) { int a, b; place(s.x0 + x, s.y0 + y, a, b); area[y * AREA_W + x] = px[(b - t) * SIDE + a - l]; }
+        for (int y = 0; y < AREA_H; y++) for (int x = 0; x < AREA_W; x++) { int a, b; place(AREA_X + x, AREA_Y + y, a, b); area[y * AREA_W + x] = px[(b - t) * SIDE + a - l]; }
         return true;
     }
 };
@@ -124,7 +124,7 @@ static int eye()
             float v, i; memcpy(&v, &out.value[0], 4); memcpy(&i, &out.value[1], 4); in.centilux = F6LIGHT_NONE;
             LARGE_INTEGER t0, t1, f; QueryPerformanceCounter(&t0);
             if (out.fresh) light.forget();
-            const int br = scr.brightness(); scr.follow(); const bool seen = br >= 0 && scr.grab(file.set[set]);
+            const int br = scr.brightness(); scr.follow(); const bool seen = br >= 0 && scr.grab();
             if (!seen) { say("no picture or no brightness (%d, %lu)", br, GetLastError()); continue; }
             light.picture(scr.area, br); const double raw = light.lux(v, i), lux = light.steady(raw); in.centilux = (unsigned)(lux * 100 + 0.5);
             QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f); n++;
