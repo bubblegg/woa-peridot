@@ -2,6 +2,11 @@
 
 The newest version is on top. The installer window reads the numbers here (tab *Update*).
 
+## 2027.1.19
+- **The phone no longer switches itself off so easily in heavy 3D.** In FurMark the graphics chip has peaks of a few hundredths of a second, far above its average (108.5 °C measured, average 93 °C),
+  and our emergency switch-off at 110 °C was too close to them. It is at 115 °C now, still below the 120 °C at which the phone's own hardware cuts off. Speed and the heat brakes are the same as before.
+  Tried on one phone: two runs with a fan, of 10 and 2 minutes, went through, but neither reached 110 °C, so the last proof is missing. New start image.
+
 ## 2027.1.18
 - **Updating while Windows runs on the phone** no longer stops with a window "cannot copy qcdx11chpeum.dll" when the update brings a new graphics driver. Windows does not let even an administrator write to the folder for that file, so the update is now installed by Windows itself, as it already was with Mass Storage Mode. Programs that are open do not get in the way.
 - **Battery for older programs.** Programs that ask for the battery the older way (WMI: `root\wmi`, classes such as `BatteryStatus`) get an answer. Windows' own display and newer programs had it already. Driver `f6pmgl` 1.1.0.9.

@@ -116,8 +116,9 @@ irq = b'\x89\x06\x00\x01\x01' + struct.pack('<I', 37) + b'\x79\x00'  # extended 
 
 # Temperature. Sensors, registers and interrupts from the device tree (tsens0 0xC228000 14 sensors, tsens1 0xC229000 16 sensors,
 # "uplow" SPI 506 / 507 = GSIV 538 / 539). Bits: tsens0 sensor n = n, tsens1 sensor n = 14 + n.
-# 90 C: just below the 95 C at which this chip brakes by itself; 110 C: the device tree's cpu-emerg trips. Nothing in the hardware
-# switches off when it gets hotter (the critical limits of all sensors are at their maximum), so _CRT is the last protection.
+# 90 C: just below the 95 C at which this chip brakes by itself. 115 C: the last orderly way out, 5 C below the hardware's own: the boot software
+# sets a maximum of 120 C for every sensor, with reset (xbl_config, TsensBspSettings: nsThresholdMaxDeciDegC, bPSHoldResetEn). Linux has 115 C for the
+# SM8650 too. It was 110 C: the graphics chip's peaks of a few hundredths of a second (108.5 C measured, average 92 C) switched the phone off.
 # passive steps: change in % = TC1 * (T - T before) + TC2 * (T - _PSV), every TSP/10 s. TC1 = 0: this chip jumps by 40 C in half a second, with
 # TC1 = 2 (F3) the speed swung between maximum and minimum every second. TC2 = 1: measured, 1 % of speed is worth about 1 C
 tk = lambda c: num(2732 + 10 * c)
@@ -125,7 +126,7 @@ TM = b''.join(b'\x86\x09\x00\x01' + struct.pack('<II', a, 0x200) for a in (0xC22
 TMI = b''.join(b'\x89\x06\x00\x01\x01' + struct.pack('<I', g) for g in (538, 539))
 bits = lambda a, b: sum(1 << n for n in range(a, b + 1))
 # CPU3-6 and CPU7 share one zone: measured, the hardware runs both groups at the faster group's level, so slowing one alone has no effect
-ZONES = [('TZCL', bits(15, 17), range(0, 3), 90, 0), ('TZCM', bits(3, 13), range(3, 8), 90, 0), ('TZSC', bits(0, 29), range(0, 8), 100, 110)]   # little cores, middle + big, whole chip
+ZONES = [('TZCL', bits(15, 17), range(0, 3), 90, 0), ('TZCM', bits(3, 13), range(3, 8), 90, 0), ('TZSC', bits(0, 29), range(0, 8), 100, 115)]   # little cores, middle + big, whole chip
 # Graphics chip: gpuss-0..3 = tsens1 sensors 8-11. Windows hands the limit to the graphics driver, which leaves out the speed steps above it. Android slows down from 95 C on (tj_cfg)
 # and looks every 10 ms, Windows every 0.1 s at best, and at 1100 MHz the chip goes from 51 to 99 C within one second: so from 92 C on. Measured with 95 C: TC1 0 TC2 1 every 0.5 s
 # (as for the processors) steady at 95-97 C, but 102.6 C at the start; Qualcomm's values for the SM8650 (1 / 2 / 0.2 s) swing between 88 and 106 C. Every 0.1 s, together with the

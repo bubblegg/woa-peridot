@@ -1,6 +1,6 @@
 {
   "note": "Driver packages of the kit in the order of installation, in three stages with a restart after each (setup/phone_setup.ps1). kind: own = our code; settings = our settings for an official driver; patched = official driver with small changes made while building; official = unchanged. cat = name of the catalog if it is not <name>.cat; source = checksum of the sources (build/sources.py). NEVER add Qualcomm's qcglink7280.inf: the phone resets with it.",
-  "boot": {"version": 4, "source": "677a75cfcde7569c"},
+  "boot": {"version": 5, "source": "184584ceb55789ab"},
   "packages": [
     {"name": "f6pep", "stage": 1, "cat": "qcpep.cat", "version": "1.0.8635.61", "source": "6f9eb38395325467", "kind": "own", "what": "power, clocks and voltages: first, everything else depends on it"},
     {"name": "f6load", "stage": 2, "version": "1.0.6.0", "source": "aa87e26100cf4945", "kind": "own", "what": "firmware loader for Wi-Fi processor, graphics and video; shared cache"},
