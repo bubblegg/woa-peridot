@@ -22,6 +22,7 @@
 #include <wdf.h>
 #include <hidport.h>
 #include <ntstrsafe.h>
+#include "../common/pmic_bus.h"
 
 NTSYSAPI NTSTATUS NTAPI ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, PLARGE_INTEGER timeout); /* ntifs.h only */
 
@@ -62,6 +63,7 @@ NTSYSAPI NTSTATUS NTAPI ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, PLARG
 
 /* ---------------- HID ---------------- */
 #define MAX_CONTACTS 10
+#define REPORT_TRIES 20 /* 50 us apart: Windows gets time to ask again */
 #define RID_TOUCH 1
 #define RID_MAXCOUNT 2
 #define LX 9759 /* 1220 x 2712 pixels, 1/8 pixel units (the chip counts in 1/16) */
@@ -102,11 +104,12 @@ typedef struct dev_ctx {
     PUCHAR spi;  /* gpio16..19 */
     PUCHAR gpio; /* gpio128..129 */
     PUCHAR core, obs;
+    pmic_bus_t bus;
     WDFQUEUE read_q;
     PKTHREAD thread;
     KEVENT stop;
     PEX_TIMER timer;
-    UCHAR down[MAX_CONTACTS];
+    UCHAR down[MAX_CONTACTS], owed[MAX_CONTACTS]; /* owed: lifted, but Windows did not take the message */
     USHORT lx[MAX_CONTACTS], ly[MAX_CONTACTS];
     ULONG ndown, fail_run, raw_logged, down_logged;
     USHORT scan;
@@ -188,7 +191,7 @@ static BOOLEAN wait_stop(_Inout_ dev_ctx_t *c, _In_ ULONG ms)
 }
 
 /* ---------------- supplies ---------------- */
-static BOOLEAN pmic_read(_In_ dev_ctx_t *c, _In_ ULONG ppid, _In_ ULONG off, _In_ ULONG n, _Out_ ULONG *val)
+static BOOLEAN pmic_try(_In_ dev_ctx_t *c, _In_ ULONG ppid, _In_ ULONG off, _In_ ULONG n, _Out_ ULONG *val)
 {
     ULONG i, count = rd(c->core, 4) & 0x7FF, ch, st = 0;
     *val = 0;
@@ -200,14 +203,23 @@ static BOOLEAN pmic_read(_In_ dev_ctx_t *c, _In_ ULONG ppid, _In_ ULONG off, _In
     }
     if (i == count) return FALSE;
     ch = 0x20 * i;
+    if (!pmic_bus_take(&c->bus)) return FALSE;
     wr(c->obs, ch, (1u << 27) | (off << 4) | (n - 1));
     for (i = 0; i < 1000 && !(st & 0xF); i++) {
         st = rd(c->obs, ch + 8);
         KeStallExecutionProcessor(1);
     }
-    if ((st & 0xF) != 1) return FALSE;
-    *val = rd(c->obs, ch + 0x18);
-    return TRUE;
+    if ((st & 0xF) == 1) *val = rd(c->obs, ch + 0x18);
+    pmic_bus_give(&c->bus);
+    return (BOOLEAN)((st & 0xF) == 1);
+}
+
+/* a command can get lost when a program outside our lock uses the bus: try a few times */
+static BOOLEAN pmic_read(_In_ dev_ctx_t *c, _In_ ULONG ppid, _In_ ULONG off, _In_ ULONG n, _Out_ ULONG *val)
+{
+    ULONG i;
+    for (i = 0; i < 5; i++) if (pmic_try(c, ppid, off, n, val)) return TRUE;
+    return FALSE;
 }
 
 static BOOLEAN supply_read(_In_ dev_ctx_t *c, _In_ ULONG ppid, _Out_ ULONG *mv, _Out_ BOOLEAN *on)
@@ -432,25 +444,56 @@ static NTSTATUS copy_out(_In_ WDFREQUEST r, _In_reads_bytes_(len) const VOID *sr
     return st;
 }
 
-static VOID send_report(_Inout_ dev_ctx_t *c, _Inout_ touch_report_t *rep, _In_ ULONG count)
+/* gives a report to the next waiting request */
+static BOOLEAN hand_over(_Inout_ dev_ctx_t *c, _In_ const touch_report_t *rep, _In_ ULONG tries)
 {
     WDFREQUEST r;
     ULONG i;
+    for (i = 0; i < tries; i++) {
+        if (i) KeStallExecutionProcessor(50);
+        if (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(c->read_q, &r))) {
+            WdfRequestComplete(r, copy_out(r, rep, sizeof(*rep)));
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static VOID send_report(_Inout_ dev_ctx_t *c, _Inout_ touch_report_t *rep, _In_ ULONG count, _In_ ULONG tries)
+{
+    ULONG i;
+    BOOLEAN ok;
     ULONGLONG now = KeQueryInterruptTime(), d = (now - c->last_scan) / 1000; /* 100 us units */
     c->last_scan = now;
     c->scan = (USHORT)(c->scan + (d < 1 ? 1 : d > 60000 ? 60000 : d));
     rep->rid = RID_TOUCH;
     rep->count = (UCHAR)count;
     rep->scan = c->scan;
-    for (i = 0; i < 20; i++) { /* a lost "finger lifted" would leave a stuck finger: give Windows time to ask again */
-        if (NT_SUCCESS(WdfIoQueueRetrieveNextRequest(c->read_q, &r))) {
-            c->n_reports++;
-            WdfRequestComplete(r, copy_out(r, rep, sizeof(*rep)));
-            return;
-        }
-        KeStallExecutionProcessor(50);
+    ok = hand_over(c, rep, tries);
+    if (ok) c->n_reports++; else c->n_dropped++;
+    for (i = 0; i < count; i++) { /* a lost "finger lifted" would leave a stuck finger: settle() sends it again */
+        if (ok) c->owed[rep->c[i].cid] = 0;
+        else if (!rep->c[i].tip) c->owed[rep->c[i].cid] = 1;
     }
-    c->n_dropped++;
+}
+
+/* Lifted fingers that Windows does not know of yet, together with those still down. Looked at every few ms, so without waiting. */
+static VOID settle(_Inout_ dev_ctx_t *c)
+{
+    touch_report_t rep;
+    ULONG k, m = 0, owed = 0;
+    for (k = 0; k < MAX_CONTACTS; k++) owed += c->owed[k];
+    if (!owed) return;
+    RtlZeroMemory(&rep, sizeof(rep));
+    for (k = 0; k < MAX_CONTACTS; k++)
+        if (c->down[k] || c->owed[k]) {
+            rep.c[m].tip = c->down[k];
+            rep.c[m].cid = (UCHAR)k;
+            rep.c[m].x = c->lx[k];
+            rep.c[m].y = c->ly[k];
+            m++;
+        }
+    send_report(c, &rep, m, 1);
 }
 
 static VOID lift_all(_Inout_ dev_ctx_t *c)
@@ -467,7 +510,7 @@ static VOID lift_all(_Inout_ dev_ctx_t *c)
             c->down[k] = 0;
         }
     c->ndown = 0;
-    if (m) send_report(c, &rep, m);
+    if (m) send_report(c, &rep, m, REPORT_TRIES);
 }
 
 /* One finger of a frame, in 1/16 pixels as both chips count. */
@@ -484,7 +527,7 @@ static VOID add_finger(_Inout_ dev_ctx_t *c, _Inout_ frame_t *f, _In_ ULONG id, 
     f->seen[id] = TRUE;
     t = &f->rep.c[f->n];
     if (lifted) {
-        if (!c->down[id]) return;
+        if (!c->down[id] && !c->owed[id]) return;
         c->down[id] = 0;
     } else {
         if (!c->down[id] && c->down_logged < 40) { c->down_logged++; ft_log("finger %lu down x=%lu y=%lu", id, x, y); }
@@ -503,7 +546,7 @@ static VOID end_frame(_Inout_ dev_ctx_t *c, _Inout_ frame_t *f)
 {
     ULONG i;
     for (i = 0; i < MAX_CONTACTS && f->n < MAX_CONTACTS; i++)
-        if (c->down[i] && !f->seen[i]) { /* no longer listed: lifted */
+        if ((c->down[i] || c->owed[i]) && !f->seen[i]) { /* no longer listed: lifted */
             f->rep.c[f->n].cid = (UCHAR)i;
             f->rep.c[f->n].x = c->lx[i];
             f->rep.c[f->n].y = c->ly[i];
@@ -511,7 +554,7 @@ static VOID end_frame(_Inout_ dev_ctx_t *c, _Inout_ frame_t *f)
             c->down[i] = 0;
         }
     for (c->ndown = 0, i = 0; i < MAX_CONTACTS; i++) c->ndown += c->down[i];
-    if (f->n) send_report(c, &f->rep, f->n);
+    if (f->n) send_report(c, &f->rep, f->n, REPORT_TRIES);
 }
 
 /* Reads one frame and reports it. FALSE if the frame could not be read. */
@@ -639,7 +682,7 @@ VOID ft_thread(PVOID arg)
     ULONG tries = 0, logs = 0;
     BOOLEAN ready = FALSE;
 
-    ft_log("---- f6touch 1.3.0.0 started");
+    ft_log("---- f6touch 1.3.0.1 started");
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
     objs[0] = &c->stop;
     objs[1] = c->timer;
@@ -647,16 +690,20 @@ VOID ft_thread(PVOID arg)
     for (;;) {
         BOOLEAN edge, low;
         if (!ready) {
-            if (tries >= 5) { ft_log("giving up after %lu tries", tries); (VOID)KeWaitForSingleObject(&c->stop, Executive, KernelMode, FALSE, NULL); break; }
+            if (tries >= 5) { /* does not answer, or answers and then sends nothing that can be read */
+                if (tries == 5) ft_log("not ready after %lu tries, from now on once a minute", tries);
+                if (wait_stop(c, 60000)) break;
+            }
             tries++;
             ready = bring_up(c);
-            if (!ready) { if (wait_stop(c, 2000)) break; continue; }
+            if (!ready) { if (tries < 5 && wait_stop(c, 2000)) break; continue; }
             last_check = KeQueryInterruptTime();
         }
         now = KeQueryInterruptTime();
         ExSetTimer(c->timer, (c->ndown || now - last_touch < 20000000) ? -40000 : -100000, 0, NULL);
         if (KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL) == STATUS_WAIT_0) break;
         now = KeQueryInterruptTime();
+        settle(c);
         edge = (BOOLEAN)(rd(c->gpio, 0x100C) & 1);
         low = (BOOLEAN)!(rd(c->gpio, 0x1004) & 1);
         if (edge) { wr(c->gpio, 0x100C, 0); c->n_edges++; }
@@ -671,7 +718,7 @@ VOID ft_thread(PVOID arg)
             last_check = now;
             if (!still_there(c, &id)) {
                 if (++c->fail_run >= 3) { ft_log("chip does not answer (%02X): starting it again", id); ready = FALSE; }
-            } else c->fail_run = 0;
+            } else c->fail_run = tries = 0;
         }
         if (now - last_log > 300000000 && c->n_frames && logs < 200) {
             last_log = now;
@@ -734,14 +781,18 @@ static VOID unmap_all(_Inout_ dev_ctx_t *c)
     if (c->core) MmUnmapIoSpace(c->core, SPMI_CORE_LEN);
     if (c->obs) MmUnmapIoSpace(c->obs, SPMI_OBS_LEN);
     c->spi = c->gpio = c->core = c->obs = NULL;
+    pmic_bus_close(&c->bus);
 }
 
 _Use_decl_annotations_
 NTSTATUS ft_prepare(WDFDEVICE dev, WDFCMRESLIST raw, WDFCMRESLIST xl)
 {
     dev_ctx_t *c = get_ctx(dev);
+    NTSTATUS st;
     UNREFERENCED_PARAMETER(raw);
     UNREFERENCED_PARAMETER(xl);
+    st = pmic_bus_open(&c->bus);
+    if (!NT_SUCCESS(st)) return st;
     c->spi = map(TLMM_PHYS(PIN_MISO), 0x4000);
     c->gpio = map(TLMM_PHYS(PIN_RESET), 0x2000);
     c->core = map(SPMI_CORE_PHYS, SPMI_CORE_LEN);

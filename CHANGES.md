@@ -8,6 +8,7 @@ The newest version is on top. The installer window reads the numbers here (tab *
 - **Video:** the phone could crash in rare cases when a program closed a video, because the driver still used the closed stream for a moment. Fixed, together with three rarer cases of the same kind. Video driver 1.0.0.17. Damaged HEVC and AV1 videos that a player does not check itself can no longer hang it.
 - **Video in programs:** a program that threw away a picture's memory in one thread while another one was still decoding could crash. Fixed. Pictures that are decoded into another program's memory no longer come too late, and memory smaller than the video is no longer written past its end. Graphics driver 31.0.148.63.
 - **Recording and video calls:** when a program changed the picture size while encoding, the encoder could crash the program or send broken pictures. Fixed.
+- **Touch screen:** the driver now shares the line to the power chip with the other drivers properly, sends a "finger lifted" again if Windows missed it, and no longer gives up when the touch chip does not answer for a while. Driver `f6touch` 1.3.0.1.
 - **Files over USB:** copying to the phone no longer gets stuck when a virus scanner holds the new file for a moment. Files with very long paths can be seen and copied; before, a new one could end the whole connection.
 
 ## 2027.1.17

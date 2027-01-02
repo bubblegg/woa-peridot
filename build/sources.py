@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE);
 FOLDER = {'f6gfxs': 'f6gfx'}
 # files and folders elsewhere that a package is built from as well
 MORE = {'f6gfxs': ['build/layer.ps1', 'build/layer_x86.ps1', 'build/qcdxbase.py', 'drivers/f6vid/dx', 'drivers/f6vid/user', 'drivers/f6vid/f6vid_api.h'], 'f6vid': ['build/encoders.ps1'], 'f6pep': ['build/make_ccgp.py'],
-        'f6btn': ['drivers/common'], 'f6pmgl': ['drivers/common']}
+        'f6btn': ['drivers/common'], 'f6touch': ['drivers/common'], 'f6pmgl': ['drivers/common']}
 # what lies in a package's folder but goes into another package
 LESS = {'f6vid': ['drivers/f6vid/dx']}
 
