@@ -10,9 +10,7 @@ The newest version is on top. The installer window reads the numbers here (tab *
 - **Video in programs:** a program that threw away a picture's memory in one thread while another one was still decoding could crash. Fixed. Pictures that are decoded into another program's memory no longer come too late, and memory smaller than the video is no longer written past its end. Graphics driver 31.0.148.63.
 - **Recording and video calls:** when a program changed the picture size while encoding, the encoder could crash the program or send broken pictures. Fixed.
 - **Touch screen:** the driver now shares the line to the power chip with the other drivers properly, sends a "finger lifted" again if Windows missed it, and no longer gives up when the touch chip does not answer for a while. Driver `f6touch` 1.3.0.1.
-- **Files over USB:** copying to the phone no longer gets stuck when a virus scanner holds the new file for a moment. Files with very long paths can be seen and copied; before, a new one could end the whole connection.
-
-## 2027.1.17
+- **Files over USB:** copying to the phone no longer gets stuck when a virus scanner holds the new file for a moment. Files and folders with very long paths can be seen and copied; before, a new one could end the whole connection.
 - **Gyroscope and compass.** Windows now has the phone's gyroscope, magnetometer, compass, orientation and tilt, next to the motion sensor that turns the screen. Apps and web pages can use them.
   The values come from the phone's own sensor hub, as in Android. Right after a start the compass says itself that it is not exact yet: move the phone around a little.
 - All sensors, the motion sensor included, are now switched off while the screen is off. Before, a program that kept one open could use battery in standby.
@@ -27,7 +25,7 @@ The newest version is on top. The installer window reads the numbers here (tab *
 - **Screen type `n16t_42_02_0a`: made for the black screen after a start.** With 2027.1.15 the noise is gone there, but the screen stayed dark after a start until it was switched off and on
   with the power button. At a start the screen is still running when it gets its reset, and in that state it needs longer before it can be woken than after sleep. Now the driver looks
   whether the screen was running and only then waits 80 ms more.
-- Tried on a phone with the type `n16t_36_0f_0b`: start, screen off and on, 60 and 120 Hz. Not confirmed on `n16t_42_02_0a` yet. Only the graphics driver is new (31.0.148.60).
+- Tried on a phone with the type `n16t_36_0f_0b`: start, screen off and on, 60 and 120 Hz. Confirmed on a phone with `n16t_42_02_0a` on 2 January 2027. Only the graphics driver is new (31.0.148.60).
 ## 2027.1.15
 - **Screen type `n16t_42_02_0a`: the noise should be gone.** The screen gets its picture compressed and needs a table that says how to unpack it. Android sends that table every time the
   screen is switched on, the graphics driver did not. The other two types have the full table in their own set-up, this one only has a summary: once it had slept or had a reset, it
